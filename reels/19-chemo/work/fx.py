@@ -115,7 +115,7 @@ def step(t):                       # 18 fps projector stutter for the film shots
 # ------------------------------------------------------------------ 1. IV drip -> nurse freeze -> Dyer
 T_WHIP0, T_WHIP1, T_MORPH0, T_MORPH1, T_DYER1 = 0.62, 0.90, 1.55, 2.05, 2.95
 NURSE_T = 0.60                     # freeze frame of the clip
-NURSE = (287.0, 120.0, 340.0)      # nurse eye-line centre x, y and face width in the 1920x1080 clip at 0.60 s
+NURSE = (356.0, 135.0, 340.0)      # nurse eye-line centre x, y and face width in the 1920x1080 clip at 0.60 s
 
 
 def iv_cam(t):
