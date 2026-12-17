@@ -64,7 +64,7 @@ FACE = Reader("cut.mp4", W, H)
 GAS = Reader(B + "gas_attack_1942.mp4", 640, 480)
 PAINT = cv2.cvtColor(np.array(Image.open(B + "painting.webp").convert("RGB")), cv2.COLOR_RGB2BGR)
 DYER = cv2.imread(B + "dyer3k.jpg")
-DYER_FACE = (1857.0, 816.0, 540.0)        # face centre x, y and width in dyer3k.jpg (Haar on the 1280 copy x3)
+DYER_FACE = (1857.0, 757.0, 540.0)        # eye-line centre x, y and face width in dyer3k.jpg (aligned to the nurse's eyes)
 
 
 def view(img, cx, cy, zoom, interp=cv2.INTER_CUBIC):
@@ -115,7 +115,7 @@ def step(t):                       # 18 fps projector stutter for the film shots
 # ------------------------------------------------------------------ 1. IV drip -> nurse freeze -> Dyer
 T_WHIP0, T_WHIP1, T_MORPH0, T_MORPH1, T_DYER1 = 0.62, 0.90, 1.55, 2.05, 2.95
 NURSE_T = 0.60                     # freeze frame of the clip
-NURSE = (240.0, 205.0, 340.0)      # nurse face centre x, y, width in the 1920x1080 clip at 0.60 s
+NURSE = (287.0, 120.0, 340.0)      # nurse eye-line centre x, y and face width in the 1920x1080 clip at 0.60 s
 
 
 def iv_cam(t):
@@ -327,11 +327,11 @@ rng = np.random.default_rng(7)
 CELLS = []
 CENTRES = {"cancer": (330, 560), "marrow": (760, 980), "hair": (380, 1420)}
 for k, (gx, gy) in CENTRES.items():
-    for i in range(7):
-        a, rr = rng.uniform(0, 6.28), rng.uniform(0, 210)
-        CELLS.append(dict(k=k, x=gx + rr * np.cos(a), y=gy + rr * np.sin(a) * 0.9, r=rng.uniform(46, 70),
+    for i in range(11):
+        a, rr = rng.uniform(0, 6.28), rng.uniform(0, 250)
+        CELLS.append(dict(k=k, x=gx + rr * np.cos(a), y=gy + rr * np.sin(a) * 0.9, r=rng.uniform(52, 82),
                           ph=rng.uniform(0, 6.28), d=rng.uniform(0, 0.35), vx=rng.uniform(-8, 8), vy=rng.uniform(-8, 8)))
-for i in range(7):                                                    # a few stray cells of each kind elsewhere
+for i in range(9):                                                    # a few stray cells of each kind elsewhere
     k = ["cancer", "marrow", "hair"][i % 3]
     CELLS.append(dict(k=k, x=rng.uniform(120, 960), y=rng.uniform(300, 1650), r=rng.uniform(36, 52), ph=rng.uniform(0, 6.28),
                       d=rng.uniform(0, 0.35), vx=rng.uniform(-8, 8), vy=rng.uniform(-8, 8)))
@@ -343,7 +343,7 @@ def label(img, text, x, y, col, a):
     if a <= 0: return img
     im = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).convert("RGBA")
     lay = Image.new("RGBA", im.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
-    f = ImageFont.truetype(FONT, 46)
+    f = ImageFont.truetype(FONT, 52)
     tw = d.textlength(text, font=f); pad = 22
     bx0, by0 = x - tw / 2 - pad - 18, y - 38
     d.rounded_rectangle((bx0, by0, bx0 + tw + 2 * pad + 18, by0 + 76), 38, fill=(12, 14, 22, int(200 * a)))
@@ -379,12 +379,15 @@ def cells(t):
     glow = cv2.GaussianBlur(ov, (0, 0), 9)
     img = img + ov + 0.6 * glow
     r = np.random.default_rng(5)                                       # drug drops: a slow pale rain from the top (the IV drip)
-    for i in range(46):
-        x0 = r.uniform(60, W - 60); sp = r.uniform(520, 760); ph = r.uniform(0, 3)
-        y = (lt * sp + ph * 700) % (H + 400) - 200
-        if lt < 0.4: y = min(y, -50 + lt * 2000)
-        for k in range(5):
-            cv2.circle(img, (int(x0), int(y - k * 12)), max(1, 6 - k), (232, 238, 242), -1, cv2.LINE_AA)
+    for i in range(40):
+        x0 = r.uniform(60, W - 60); sp = r.uniform(560, 820); d0 = r.uniform(0, 2.6)
+        if lt < d0:
+            continue
+        y = ((lt - d0) * sp) % (H + 300) - 120
+        for k in range(4):                                             # streak: bright head, fading tail
+            c = 240 - 45 * k
+            cv2.line(img, (int(x0), int(y - k * 16)), (int(x0), int(y - (k + 1) * 16)), (c, c + 4, c + 8), max(1, 5 - k), cv2.LINE_AA)
+        cv2.circle(img, (int(x0), int(y)), 5, (238, 244, 248), -1, cv2.LINE_AA)
     out = np.clip(img, 0, 255).astype(np.uint8)
     for kname, (col, hit, txt) in GROUPS.items():                      # labels pop as he names each kind
         a = ease((t - (hit - 0.09)) / 0.22)
@@ -437,10 +440,20 @@ def gas_bg(t):
     return old_film(img, t, 1.0)
 
 
+def zoom_about(img, z, interp=cv2.INTER_LINEAR):
+    M = np.float32([[z, 0, (1 - z) * W / 2], [0, z, (1 - z) * H / 2]])
+    return cv2.warpAffine(img, M, (W, H), flags=interp, borderMode=cv2.BORDER_REFLECT)
+
+
+def ww2_zoom(t):
+    """1.2 (kit) -> 1.0 while the war film plays, so more of it shows around him -> 1.2 again before the hand-off."""
+    return 1.2 - 0.2 * ease((t - 12.05) / 0.45) + 0.2 * ease((t - 15.72) / 0.50)
+
+
 def face_ww2(t):
-    raw = FACE.get(t)
-    a = zoom12(person_mask(t, raw))[..., None]
-    f = zoom12(raw).astype(np.float32)
+    raw = FACE.get(t); z = ww2_zoom(t)
+    a = zoom_about(person_mask(t, raw), z)[..., None]
+    f = zoom_about(raw, z).astype(np.float32)
     bg = gas_bg(t).astype(np.float32)
     q = ease((t - WW0) / (WW1 - WW0))
     if q > 0:
