@@ -64,7 +64,6 @@ FACE = Reader("cut.mp4", W, H)
 GAS = Reader(B + "gas_attack_1942.mp4", 640, 480)
 PAINT = cv2.cvtColor(np.array(Image.open(B + "painting.webp").convert("RGB")), cv2.COLOR_RGB2BGR)
 DYER = cv2.imread(B + "dyer3k.jpg")
-DYER_FACE = (1857.0, 757.0, 540.0)        # eye-line centre x, y and face width in dyer3k.jpg (aligned to the nurse's eyes)
 
 
 def view(img, cx, cy, zoom, interp=cv2.INTER_CUBIC):
@@ -112,69 +111,149 @@ def step(t):                       # 18 fps projector stutter for the film shots
     return np.floor(t * 18) / 18
 
 
-# ------------------------------------------------------------------ 1. IV drip -> nurse freeze -> Dyer
-T_WHIP0, T_WHIP1, T_MORPH0, T_MORPH1, T_DYER1 = 0.62, 0.90, 1.55, 2.05, 2.95
-NURSE_T = 0.60                     # freeze frame of the clip
-NURSE = (356.0, 135.0, 340.0)      # nurse eye-line centre x, y and face width in the 1920x1080 clip at 0.60 s
+# ------------------------------------------------------------------ 1. IV drip -> speed ramp to the patient -> Dyer's face on hers
+# clip: bags 0-1.3 s, camera tilts down past the nurse, patient's face 8-10.27 s. Speed ramp through it, land on her face.
+T_RAMP0, T_RAMP1, T_LAND = 0.45, 1.25, 1.55      # 1x on the bags | fast ramp (motion blur) | slow down onto her face | freeze
+CT_RAMP1, PAT_T = 9.95, 10.10                    # clip time at the end of the ramp | frozen clip frame
+T_FACE0, T_FACE1 = 1.55, 1.95                    # Dyer's face appears on hers (fully his by "Dyer" 2.02)
+T_MORPH0, T_MORPH1, T_DYER1 = 2.20, 2.65, 2.95   # face turns upright while the hospital dissolves into his photo | smoke wipe starts
+PAT_PTS = np.float32([[1322, 378], [1450, 520], [1110, 570]])       # patient at 10.10 s: far eye, near eye, mouth (1920x1080 clip)
+DYER = cv2.flip(DYER, 1)                                             # mirrored so he faces the same way she does
+DW = DYER.shape[1] - 1
+DY_PTS = np.float32([[DW - 1953, 760], [DW - 1747, 760], [DW - 1853, 1027]])   # mirrored: screen-left eye, screen-right eye, mouth
+DY_MID = DY_PTS[:2].mean(0)
+DY_EYE = float(np.linalg.norm(DY_PTS[1] - DY_PTS[0]))
+def _fit_on_patient(rot_deg=52.0, scale=0.98):
+    """Rigid fit (rotate + scale, no shear) of his face onto hers: her eyes/mouth are foreshortened (head tilted back),
+    so a 3-point affine would squash him. Returns where his three points land in the clip."""
+    her_eye_mid = PAT_PTS[:2].mean(0); her_anchor = (her_eye_mid + PAT_PTS[2]) / 2
+    his_anchor = (DY_MID + DY_PTS[2]) / 2
+    a = np.radians(rot_deg); R = np.float32([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) * scale
+    return ((DY_PTS - his_anchor) @ R.T + her_anchor).astype(np.float32)
+
+
+PAT_FIT = _fit_on_patient()
+DMASK = np.zeros(DYER.shape[:2], np.float32)                         # his face: cap brim to chin, ear to ear
+cv2.ellipse(DMASK, (int(DW - 1850), 925), (190, 290), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
+DMASK = cv2.GaussianBlur(DMASK, (0, 0), 30)
+
+
+def clip_time(t):
+    if t < T_RAMP0:
+        return t
+    if t < T_RAMP1:                                                  # speed 1x at both ends, ~20x in the middle
+        q = (t - T_RAMP0) / (T_RAMP1 - T_RAMP0)
+        return t + (CT_RAMP1 - T_RAMP1) * ease_io(q)
+    if t < T_LAND:                                                   # 1x easing to a stop on her face
+        u = (t - T_RAMP1) / (T_LAND - T_RAMP1)
+        return CT_RAMP1 + (T_LAND - T_RAMP1) * (u - u * u / 2)
+    return PAT_T
+
+
+T_ROLL0, T_ROLL1, ROLL = 1.40, 2.15, -52.0        # camera rolls so her tilted face (and his on it) ends upright
 
 
 def iv_cam(t):
-    """(cx, cy, zoom, src_time) of the clip camera."""
-    if t < T_WHIP0:
-        q = t / T_WHIP0
-        return lerp(1060, 1010, q), 440, lerp(1.0, 1.12, ease(q)), t
-    if t < T_WHIP1:
-        q = ease_io((t - T_WHIP0) / (T_WHIP1 - T_WHIP0))
-        return lerp(1010, NURSE[0], q), lerp(440, NURSE[1], q), lerp(1.12, 1.35, q), NURSE_T
-    q = ease((t - T_WHIP1) / (T_MORPH1 - T_WHIP1))
-    return NURSE[0], NURSE[1], lerp(1.35, 1.55, q), NURSE_T
+    """(cx, cy, zoom, roll_deg) of the 9:16 window on the 1920x1080 clip."""
+    q = ease_io((t - T_RAMP0) / (T_RAMP1 - T_RAMP0))
+    p = ease_io((t - T_RAMP1) / (T_ROLL1 - T_RAMP1))
+    cx = lerp(lerp(1060, 1030, min(1, t / T_RAMP0)), 1385, q)
+    z = 1.0 + 0.04 * min(1, t / T_RAMP0) * (1 - q) + 0.10 * p
+    return lerp(cx, 1250, p), 540.0, z, ROLL * ease_io((t - T_ROLL0) / (T_ROLL1 - T_ROLL0))
+
+
+def view_M(t):
+    cx, cy, z, deg = iv_cam(t)
+    a = np.radians(deg); ca, sa = np.cos(a), abs(np.sin(a))
+    z = max(z, (0.5622 * sa + ca) * 1.01)                              # never show past the clip's edge while rolling
+    vh = 1080 / z; vw = vh * W / H
+    bw, bh = vw * ca + vh * sa, vw * sa + vh * ca                      # rotated window's bounding box in the clip
+    cx = min(max(cx, bw / 2), 1920 - bw / 2); cy = min(max(cy, bh / 2), 1080 - bh / 2)
+    s = H / vh
+    R = np.float32([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) * s
+    return np.c_[R, np.float32([W / 2, H / 2]) - R @ np.float32([cx, cy])].astype(np.float32)
 
 
 def iv_shot(t):
-    cx, cy, z, st = iv_cam(t)
-    img, (vx, vy, vw, vh) = view(IV.get(step(st)), cx, cy, z)
-    if T_WHIP0 < t < T_WHIP1:                                   # horizontal motion blur from the whip speed
-        dt = 1 / FPS
-        sp = abs(iv_cam(t + dt / 2)[0] - iv_cam(t - dt / 2)[0]) * W / vw
-        k = int(min(220, sp * 0.9))
-        if k > 2:
-            ker = np.zeros((1, k), np.float32); ker[:] = 1 / k
-            img = cv2.filter2D(img, -1, ker, borderType=cv2.BORDER_REFLECT)
-    return img, (vx, vy, vw, vh)
+    ts = step(t)
+    c0, c1 = clip_time(max(0.0, ts - 1 / 36)), clip_time(ts + 1 / 36)
+    n = int(min(10, max(1, round((c1 - c0) * 30))))                  # motion blur = blend of the clip frames this film frame covers
+    acc = None
+    for k in range(n):
+        f = IV.get(c0 + (c1 - c0) * (k + 0.5) / n if n > 1 else clip_time(ts)).astype(np.float32)
+        acc = f if acc is None else acc + f
+    src = (acc / n).astype(np.uint8)
+    return cv2.warpAffine(src, view_M(ts), (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
 
 
-def nurse_face_out(t):
-    """Where the nurse's face is on screen (x, y, width) at time t."""
-    _, (vx, vy, vw, vh) = view(np.zeros((1080, 1920, 1), np.uint8), *iv_cam(t)[:3])
-    s = W / vw
-    return (NURSE[0] - (vx - vw / 2)) * s, (NURSE[1] - (vy - vh / 2)) * s, NURSE[2] * s
+def pts_on_patient(t):
+    M = view_M(step(t))
+    return (np.c_[PAT_FIT, np.ones(3)] @ M.T).astype(np.float32)
 
 
-def dyer_at(fx, fy, fw):
-    s = fw / DYER_FACE[2]
-    M = np.float32([[s, 0, fx - DYER_FACE[0] * s], [0, s, fy - DYER_FACE[1] * s]])
-    interp = cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC
-    return cv2.warpAffine(DYER, M, (W, H), flags=interp, borderMode=cv2.BORDER_REFLECT)
+def pts_upright(fx, fy, fw):
+    return ((DY_PTS - DY_MID) * fw / DY_EYE + np.float32([fx, fy])).astype(np.float32)
+
+
+EYE_UP = None
+
+
+def dyer_pts(t):
+    """Screen positions of his eyes + mouth: on her face -> turning upright -> slow pull out to waist-up."""
+    p0 = pts_on_patient(min(t, T_MORPH1))
+    pe = pts_on_patient(T_MORPH1)
+    fw0 = float(np.linalg.norm(pe[1] - pe[0]))
+    mx, my = pe[:2].mean(0)
+    up = pts_upright(mx, my, fw0)
+    if t <= T_MORPH0:
+        return p0
+    if t <= T_MORPH1:
+        q = ease_io((t - T_MORPH0) / (T_MORPH1 - T_MORPH0))
+        return (p0 * (1 - q) + up * q).astype(np.float32)
+    q = ease_io((t - T_MORPH1) / (T_DYER1 + 0.5 - T_MORPH1))
+    fw = fw0 * ((0.42 * W / 2.6) / fw0) ** q                         # log-linear zoom out
+    return pts_upright(lerp(mx, 540, q), lerp(my, 520, q), fw)
+
+
+def dyer_warp(t, img=None):
+    A = cv2.getAffineTransform(DY_PTS, dyer_pts(t))
+    s = np.sqrt(abs(np.linalg.det(A[:, :2])))
+    return cv2.warpAffine(DYER if img is None else img, A, (W, H), flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
+                          borderMode=cv2.BORDER_REFLECT)
 
 
 def dyer_shot(t):
-    a = nurse_face_out(T_MORPH1)
-    if t <= T_MORPH1:
-        return dyer_at(*nurse_face_out(t))
-    q = ease_io((t - T_MORPH1) / (T_DYER1 + 0.5 - T_MORPH1))      # slow pull out to waist-up (keeps moving under the wipe)
-    s_end = 0.55
-    fw = a[2] * (s_end * DYER_FACE[2] / a[2]) ** q                 # log-linear zoom
-    return dyer_at(lerp(a[0], 540, q), lerp(a[1], 430, q), fw)
+    return dyer_warp(t)
+
+
+def face_on_patient(t):
+    base = iv_shot(t)
+    a = ease((t - T_FACE0) / (T_FACE1 - T_FACE0))
+    if a <= 0:
+        return base
+    face = dyer_warp(t).astype(np.float32)
+    m = dyer_warp(t, DMASK)
+    g_b = cv2.cvtColor(base, cv2.COLOR_BGR2GRAY).astype(np.float32); g_f = face[..., 0]
+    w = m > 0.6
+    if w.sum() > 100:                                                # match his tones to her face (film turns both sepia)
+        face = (face - g_f[w].mean()) * 1.1 + g_b[w].mean() * 0.9       # his own contrast (eyes, moustache read clearly), her brightness
+    al = (m * a)[..., None]
+    return np.clip(base * (1 - al) + face * al, 0, 255).astype(np.uint8)
 
 
 def morph(t):
     q = ease((t - T_MORPH0) / (T_MORPH1 - T_MORPH0))
-    fx, fy, fw = nurse_face_out(t)
-    n, _ = iv_shot(t); d = dyer_shot(t)
+    n = face_on_patient(t); d = dyer_shot(t)
+    fx, fy = dyer_pts(t)[:2].mean(0)
     dist = np.sqrt((xx - fx) ** 2 + ((yy - fy) * 0.8) ** 2).astype(np.float32)
-    r = lerp(-300, 2300, q)
+    r = lerp(150, 2300, q)
     a = np.clip((r - dist) / 420, 0, 1)[..., None]
+    a = np.maximum(a, dyer_warp(t, DMASK)[..., None])                # his face stays put
     return (n * (1 - a) + d * a).astype(np.uint8)
+
+
+def open_zoom(t):                                                   # = the kit's opening zoom: 1.0 -> 1.2 over 3 s, then held
+    return 1.0 + 0.2 * ease(min(1.0, t / 3.0))
 
 
 # ------------------------------------------------------------------ 2. painting
@@ -310,7 +389,7 @@ def photo_flip(t):
         th = np.radians(14 * a + 166 * b)
         tilt = np.radians(-6 * np.sin(np.pi * min(1, max(0, (ts - P0) / (P2 - P0)))))
         bg = old_film(card_bg(ts, True), ts, 0.35, weave=False)
-        front = old_film(paint_shot(ts), ts) if th < np.pi / 2 else None
+        front = old_film(zoom_about(paint_shot(ts), 1.2), ts) if th < np.pi / 2 else None
         back = face_sepia(ts) if th >= np.pi / 2 else None
         subs.append(card(th, tilt, D, front, back, "photo", bg).astype(np.float32))
     return (sum(subs) / len(subs)).astype(np.uint8)
@@ -482,7 +561,7 @@ def phone_flip(t):
 # ------------------------------------------------------------------ timeline
 def frame(t):
     if t < T_MORPH0:
-        img = iv_shot(t)[0]
+        img = face_on_patient(t)
     elif t < T_MORPH1:
         img = morph(t)
     elif t < T_DYER1:
@@ -494,7 +573,7 @@ def frame(t):
     else:
         img = None
     if img is not None:
-        return old_film(img, t)
+        return old_film(zoom_about(img, open_zoom(t)), t)
     if t < P3:
         return photo_flip(t)
     if t < T_CELL0:
@@ -523,7 +602,7 @@ def draw_caption(img, t, y=870, size=64):
 
 
 def sheet():
-    ts = [0.10, 0.45, 0.70, 0.80, 0.95, 1.30, 1.62, 1.75, 1.88, 2.10, 2.60, 3.02, 3.15, 3.30, 3.70, 4.40, 5.00, 5.40,
+    ts = [0.10, 0.45, 0.65, 0.85, 1.05, 1.30, 1.50, 1.70, 1.85, 2.00, 2.30, 2.45, 2.60, 2.85, 3.15, 3.30, 3.70, 4.40, 5.00, 5.40,
           5.55, 5.70, 5.85, 5.95, 6.10, 6.30, 6.60, 7.20, 7.60, 8.10, 8.80, 9.70, 10.70, 10.95, 11.20, 11.40, 11.60,
           11.85, 12.20, 13.40, 14.60, 15.50, 15.95, 16.25]
     tiles = []
@@ -536,17 +615,18 @@ def sheet():
     rows = [np.hstack(tiles[i:i + 7]) for i in range(0, len(tiles), 7)]
     cv2.imwrite("fx_sheet_a.jpg", np.vstack(rows[:3]), [cv2.IMWRITE_JPEG_QUALITY, 90])
     cv2.imwrite("fx_sheet_b.jpg", np.vstack(rows[3:]), [cv2.IMWRITE_JPEG_QUALITY, 90])
-    # alignment check: nurse face box on the freeze frame, Dyer face at the same spot
-    t = 1.80
-    dbg = np.hstack([iv_shot(t)[0], dyer_shot(t)])
-    fx, fy, fw = nurse_face_out(t)
-    for o in (0, W):
-        cv2.rectangle(dbg, (int(o + fx - fw / 2), int(fy - fw / 2)), (int(o + fx + fw / 2), int(fy + fw / 2)), (0, 255, 0), 3)
+    # face check: frozen frame with her eye/mouth points | his face on hers at 1.95 s
+    t = 1.95
+    fr = iv_shot(t).copy()
+    for p in pts_on_patient(t): cv2.circle(fr, (int(p[0]), int(p[1])), 9, (0, 255, 0), -1)
+    dbg = np.hstack([fr, face_on_patient(t)])
     cv2.imwrite("fx_align.jpg", cv2.resize(dbg, (1080, 960)), [cv2.IMWRITE_JPEG_QUALITY, 88])
 
 
 def render_range(n0, n1):
     os.makedirs("anim/fx", exist_ok=True)
+    if n0 > 0 and (n0 - 1) / FPS >= 11.40:                            # warm up the mask smoothing across chunk borders
+        person_mask((n0 - 1) / FPS, FACE.get((n0 - 1) / FPS))
     for n in range(n0, n1):
         cv2.imwrite(f"anim/fx/{n:05d}.jpg", frame(n / FPS), [cv2.IMWRITE_JPEG_QUALITY, 94])
 
@@ -559,7 +639,7 @@ if __name__ == "__main__":
         render_range(int(sys.argv[2]), int(sys.argv[3]))
     else:
         N = int(round(END * FPS)); nw = int(sys.argv[2]) if len(sys.argv) > 2 else 4
-        cuts = [0, 46, 120, 225, 324, 352, N]                    # chunk borders at shot changes (keeps readers sequential)
+        cuts = [0, 40, 80, 130, 190, 250, 324, 345, 365, 390, 420, 455, N]                    # chunk borders at shot changes (keeps readers sequential)
         cuts = sorted(set(cuts))
         jobs = [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1)]
         procs, q = [], list(jobs)
