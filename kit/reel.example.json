@@ -1,0 +1,55 @@
+{
+  "name": "11_topic_v1",
+  "raw": "../raw/VIDxxxxxxxx.mp4",
+  "hflip": true,
+  "_hflip": "true when the phone mirrored the shirt text",
+
+  "pieces": [[4.55, 10.58], [15.10, 24.98]],
+  "_pieces": "best take of each line in RAW seconds (from <raw>_words.json + eyes.jpg). Hard cuts, only inside pauses, eyes on camera.",
+
+  "lead": 0.09,
+  "_lead": "every cue below is a WORD time; captions, layout changes and sfx are shown this many seconds early",
+
+  "layout": [
+    {"t": 0.0,  "mode": "split", "src": "../broll/hook_clip.mp4", "ss": 2.0},
+    {"t": 2.4,  "mode": "full"},
+    {"t": 6.0,  "mode": "panel", "src": "anim_frames_mech"},
+    {"t": 11.5, "mode": "split", "src": "../broll/photo.jpg"},
+    {"t": 15.0, "mode": "full", "cut": true}
+  ],
+  "_layout": "split = visual on top 1152 px + him below; full = him full screen; panel = visual full screen (lines where he looks away, the 4-7 s animation). src = video (ss, speed), image (slow push-in) or a folder of 00000.jpg frames. Mode changes roll over `roll` s; cut:true = hard cut.",
+
+  "roll": 0.35,
+  "split_scale": 0.84,
+  "head_over": 0.07,
+  "divider": "bar",
+  "open_zoom": true,
+  "hold_zoom": {"to": 1.2, "in": 3.0},
+
+  "cap_y": 870,
+  "cap_size": 64,
+  "accent": [196, 58, 72],
+  "captions": [
+    [0.00, 1.80, "*OPEN HEART* SURGERY"],
+    [1.80, 3.20, "INSIDE MOM'S *WOMB*"]
+  ],
+  "_captions": "keywords only, basic English, *red word*, one fixed line at cap_y for every layout",
+
+  "ctas": [
+    {"t0": 18.15, "t1": 19.80, "text": "SUBSCRIBE", "sub": "More *medical miracles*", "tap": 19.25, "y": 300}
+  ],
+  "_ctas": "on-screen only, never spoken; comment prompt ~10 s, subscribe ~18-20 s, never together",
+
+  "credits": [
+    {"t0": 3.0, "t1": 5.5, "text": "Photo: Cleveland Clinic"}
+  ],
+
+  "audio": {
+    "voice_gain_db": 3.0,
+    "music": {"file": "music/track.wav", "ss": 0.0, "db": -27, "duck_db": -6, "swell_db": 4, "swell": [1.5, 4.0], "fade_out": 1.0},
+    "sfx": [
+      {"t": 3.30, "file": "sfx/boom.wav", "db": -19},
+      {"t": 6.00, "file": "sfx/whoosh_soft.wav", "db": -28}
+    ]
+  }
+}

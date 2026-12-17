@@ -1,0 +1,54 @@
+name: render
+run-name: ${{ inputs.reel }} - ${{ inputs.cmds }}
+# Public repo (free minutes). Every input and output file is AES-256 encrypted with the KEY secret:
+# inputs = release assets *.enc, outputs = artifact "out" (out.zip.enc). Nothing readable is uploaded or logged.
+on:
+  workflow_dispatch:
+    inputs:
+      reel: {description: "folder under reels/ (also the release tag holding the encrypted assets)", required: true}
+      cmds: {description: "space separated: script.py, py:script.py,arg, or reelkit commands (masks sheet render mix export ...)", required: true}
+      frames: {description: "also pack work/anim into the encrypted output", required: false, default: "false"}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEY: ${{ secrets.KEY }}
+      R: reels/${{ inputs.reel }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1 zip >/dev/null && ffmpeg -version | head -1
+      - run: pip install -q -r requirements.txt
+      - name: decrypt inputs
+        run: |
+          set -e
+          mkdir -p /tmp/enc $R/work kit/assets
+          gh release download "${{ inputs.reel }}" -R ${{ github.repository }} -D /tmp/enc -p "*.enc"
+          for f in /tmp/enc/*.enc; do openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KEY -in "$f" -out "${f%.enc}"; done
+          unzip -q -o /tmp/enc/kitassets.zip -d kit/assets
+          unzip -q -o /tmp/enc/assets.zip -d $R
+          rm -rf /tmp/enc
+      - name: run
+        working-directory: ${{ env.R }}/work
+        run: |
+          set -e
+          for c in ${{ inputs.cmds }}; do
+            echo "::group::$c"; start=$(date +%s)
+            if [ "${c%.py}" != "$c" ]; then python $c; elif [ "${c#py:}" != "$c" ]; then python $(echo ${c#py:} | tr , " "); elif [ "${c#render:}" != "$c" ]; then python ../../../kit/reelkit.py render $(echo ${c#render:} | tr , " "); else python ../../../kit/reelkit.py $c; fi
+            echo "$c took $(( $(date +%s) - start )) s"; echo "::endgroup::"
+          done
+      - name: encrypt outputs
+        if: always()
+        run: |
+          cd $R
+          EX="-x work/masks/* -x work/slices/* -x work/chunk* -x work/cut.mp4 -x work/sfx/* -x *.enc"
+          if [ "${{ inputs.frames }}" != "true" ]; then EX="$EX -x work/anim/*"; fi
+          zip -q -r /tmp/out.zip work exports $EX || true
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KEY -in /tmp/out.zip -out /tmp/out.zip.enc
+          ls -la /tmp/out.zip.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: out, path: /tmp/out.zip.enc, retention-days: 3}
