@@ -115,12 +115,10 @@ def step(t):                       # 18 fps projector stutter for the film shots
 # clip: bags 0-1.3 s, camera tilts down past the nurse, patient's face 8-10.27 s. Speed ramp through it, land on her face.
 T_RAMP0, T_RAMP1, T_LAND = 0.45, 1.25, 1.55      # 1x on the bags | fast ramp (motion blur) | slow down onto her face | freeze
 CT_RAMP1, PAT_T = 9.95, 10.10                    # clip time at the end of the ramp | frozen clip frame
-T_FACE0, T_FACE1 = 1.55, 1.95                    # Dyer's face appears on hers (fully his by "Dyer" 2.02)
-T_MORPH0, T_MORPH1, T_DYER1 = 2.20, 2.65, 2.95   # face turns upright while the hospital dissolves into his photo | smoke wipe starts
+T_FACE0, T_FACE1 = 1.50, 1.90                    # his face takes over hers: he IS the patient through "General Dyer ki tarah"
+T_MORPH0, T_MORPH1, T_DYER1 = 2.35, 2.85, 3.05   # face turns upright while the hospital dissolves into his photo | smoke wipe starts
 PAT_PTS = np.float32([[1322, 378], [1450, 520], [1110, 570]])       # patient at 10.10 s: far eye, near eye, mouth (1920x1080 clip)
-DYER = cv2.flip(DYER, 1)                                             # mirrored so he faces the same way she does
-DW = DYER.shape[1] - 1
-DY_PTS = np.float32([[DW - 1953, 760], [DW - 1747, 760], [DW - 1853, 1027]])   # mirrored: screen-left eye, screen-right eye, mouth
+DY_PTS = np.float32([[1747, 760], [1953, 760], [1853, 1027]])        # his screen-left eye, screen-right eye, mouth (dyer3k.jpg)
 DY_MID = DY_PTS[:2].mean(0)
 DY_EYE = float(np.linalg.norm(DY_PTS[1] - DY_PTS[0]))
 def _fit_on_patient(rot_deg=52.0, scale=0.98):
@@ -134,7 +132,7 @@ def _fit_on_patient(rot_deg=52.0, scale=0.98):
 
 PAT_FIT = _fit_on_patient()
 DMASK = np.zeros(DYER.shape[:2], np.float32)                         # his face: cap brim to chin, ear to ear
-cv2.ellipse(DMASK, (int(DW - 1850), 925), (190, 290), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
+cv2.ellipse(DMASK, (1850, 880), (215, 335), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
 DMASK = cv2.GaussianBlur(DMASK, (0, 0), 30)
 
 
@@ -150,7 +148,7 @@ def clip_time(t):
     return PAT_T
 
 
-T_ROLL0, T_ROLL1, ROLL = 1.40, 2.15, -52.0        # camera rolls so her tilted face (and his on it) ends upright
+T_ROLL0, T_ROLL1, ROLL = 1.30, 2.05, -52.0        # camera rolls her tilted head upright while his face takes over hers
 
 
 def iv_cam(t):
@@ -227,6 +225,7 @@ def dyer_shot(t):
 
 
 def face_on_patient(t):
+    """His face cloned into hers (Poisson blend takes her skin tone and light at the edges): he is the patient for a moment."""
     base = iv_shot(t)
     a = ease((t - T_FACE0) / (T_FACE1 - T_FACE0))
     if a <= 0:
@@ -235,10 +234,20 @@ def face_on_patient(t):
     m = dyer_warp(t, DMASK)
     g_b = cv2.cvtColor(base, cv2.COLOR_BGR2GRAY).astype(np.float32); g_f = face[..., 0]
     w = m > 0.6
-    if w.sum() > 100:                                                # match his tones to her face (film turns both sepia)
-        face = (face - g_f[w].mean()) * 1.1 + g_b[w].mean() * 0.9       # his own contrast (eyes, moustache read clearly), her brightness
-    al = (m * a)[..., None]
-    return np.clip(base * (1 - al) + face * al, 0, 255).astype(np.uint8)
+    if w.sum() > 100:
+        face = (face - g_f[w].mean()) * 1.1 + g_b[w].mean() * 0.95
+    face = np.clip(face, 0, 255).astype(np.uint8)
+    mb = ((m > 0.3) * 255).astype(np.uint8)
+    mb[:4] = 0; mb[-4:] = 0; mb[:, :4] = 0; mb[:, -4:] = 0
+    x, y, bw, bh = cv2.boundingRect(mb)
+    out = base
+    if bw > 20 and bh > 20:
+        try:
+            out = cv2.seamlessClone(face, base, mb, (x + bw // 2, y + bh // 2), cv2.NORMAL_CLONE)
+        except cv2.error:
+            out = base
+    al = (np.clip(m * 1.4, 0, 1) * a)[..., None]
+    return np.clip(base * (1 - al) + out.astype(np.float32) * al, 0, 255).astype(np.uint8)
 
 
 def morph(t):
@@ -368,7 +377,7 @@ def card_bg(t, warm):
 
 # ------------------------------------------------------------------ 3. photo-print flip: painting -> him
 P0, P1, P2, P3 = 5.45, 5.75, 6.08, 6.42     # pull back | flip | push in
-COL0, COL1 = 6.25, 6.75                      # his colour comes back
+COL0, COL1 = 6.00, 7.20                      # old film -> today, gradually (sepia, grain, vignette fade together)
 
 
 def face_full(t):
@@ -376,7 +385,7 @@ def face_full(t):
 
 
 def face_sepia(t):
-    amt = 1 - ease((t - COL0) / (COL1 - COL0))
+    amt = 1 - ease_io((t - COL0) / (COL1 - COL0))
     return old_film(face_full(t), t, amt, weave=False)
 
 
@@ -433,10 +442,29 @@ def label(img, text, x, y, col, a):
     return cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
+JK_IN0, JK_IN1 = 6.95, 7.47        # push into the embroidery on his jacket -> the cells (red flower = red cancer cells)
+JK_OUT0, JK_OUTX, JK_OUT1 = 10.85, 11.12, 11.65   # cells push in -> his jacket embroidery -> pull back out to him
+JZ = 7.0                            # how far into the embroidery
+CANCER_F = (330.0, 560.0)
+
+
+def cell_cam(t):
+    """screen = (p - F) * Z + S: starts zoomed into the red cancer cluster (matching the red flower), ends zoomed into the centre."""
+    if t < JK_OUT0:
+        q = ease_out((t - T_CELL0) / 0.65)
+        Z = 3.2 ** (1 - q)
+        S = (lerp(W / 2, CANCER_F[0], q), lerp(H / 2, CANCER_F[1], q))
+        return Z, CANCER_F, S
+    q = min(1.0, max(0.0, (t - JK_OUT0) / (JK_OUTX + 0.06 - JK_OUT0))) ** 2
+    return 3.2 ** q, (W / 2, H / 2), (W / 2, H / 2)
+
+
 def cells(t):
     img = CBG.copy().astype(np.float32)
-    lt = t - T_CELL0
+    lt = max(0.0, t - T_CELL0)
     z = 1.0 + 0.035 * lt
+    Zc, F, S = cell_cam(t)
+    tf = lambda x, y: ((x - F[0]) * Zc + S[0], (y - F[1]) * Zc + S[1])
     ov = np.zeros((H, W, 3), np.float32)
     for c in CELLS:
         col, hit, _ = GROUPS[c["k"]]
@@ -446,16 +474,17 @@ def cells(t):
             continue
         x = W / 2 + (c["x"] + c["vx"] * lt - W / 2) * z
         y = H / 2 + (c["y"] + c["vy"] * lt - H / 2) * z
-        rr = c["r"] * z * (0.93 + 0.05 * np.sin(1.7 * t + c["ph"])) * (0.35 + 0.65 * s)
+        x, y = tf(x, y)
+        rr = c["r"] * z * Zc * (0.93 + 0.05 * np.sin(1.7 * t + c["ph"])) * (0.35 + 0.65 * s)
         cc = np.array(col, np.float32) * (0.45 + 0.55 * s)
         ax = (int(rr * 0.55), int(rr * 1.3)) if c["k"] == "hair" else (int(rr), int(rr * 0.92))
         ang = int(np.degrees(c["ph"]))
         cv2.ellipse(ov, (int(x), int(y)), ax, ang, 0, 360, (cc * 0.32).tolist(), -1, cv2.LINE_AA)
-        cv2.ellipse(ov, (int(x), int(y)), ax, ang, 0, 360, cc.tolist(), 4, cv2.LINE_AA)
+        cv2.ellipse(ov, (int(x), int(y)), ax, ang, 0, 360, cc.tolist(), max(2, int(4 * Zc)), cv2.LINE_AA)
         cv2.circle(ov, (int(x + rr * 0.12), int(y - rr * 0.08)), max(3, int(rr * 0.3)), (cc * 0.85).tolist(), -1, cv2.LINE_AA)
         if 0 < age < 0.5:                                              # soft ring as the drug reaches it
             cv2.circle(ov, (int(x), int(y)), int(rr * (1.1 + age)), (cc * (1 - age / 0.5)).tolist(), 2, cv2.LINE_AA)
-    glow = cv2.GaussianBlur(ov, (0, 0), 9)
+    glow = cv2.GaussianBlur(ov, (0, 0), 9 * Zc)
     img = img + ov + 0.6 * glow
     r = np.random.default_rng(5)                                       # drug drops: a slow pale rain from the top (the IV drip)
     for i in range(40):
@@ -465,13 +494,16 @@ def cells(t):
         y = ((lt - d0) * sp) % (H + 300) - 120
         for k in range(4):                                             # streak: bright head, fading tail
             c = 240 - 45 * k
-            cv2.line(img, (int(x0), int(y - k * 16)), (int(x0), int(y - (k + 1) * 16)), (c, c + 4, c + 8), max(1, 5 - k), cv2.LINE_AA)
-        cv2.circle(img, (int(x0), int(y)), 5, (238, 244, 248), -1, cv2.LINE_AA)
+            pa, pb = tf(x0, y - k * 16), tf(x0, y - (k + 1) * 16)
+            cv2.line(img, (int(pa[0]), int(pa[1])), (int(pb[0]), int(pb[1])), (c, c + 4, c + 8), max(1, int((5 - k) * Zc)), cv2.LINE_AA)
+        ph = tf(x0, y)
+        cv2.circle(img, (int(ph[0]), int(ph[1])), int(5 * Zc), (238, 244, 248), -1, cv2.LINE_AA)
     out = np.clip(img, 0, 255).astype(np.uint8)
     for kname, (col, hit, txt) in GROUPS.items():                      # labels pop as he names each kind
         a = ease((t - (hit - 0.09)) / 0.22)
         gx, gy = CENTRES[kname]
-        out = label(out, txt, int(W / 2 + (gx - W / 2) * z) + (120 if kname != "marrow" else -60), int(H / 2 + (gy - 290 - H / 2) * z), col, a)
+        lx, ly = tf(W / 2 + (gx - W / 2) * z + (120 if kname != "marrow" else -60), H / 2 + (gy - 290 - H / 2) * z)
+        out = label(out, txt, int(lx), int(ly), col, a * (1 - ease((t - JK_OUT0) / 0.2)))
     return out
 
 
@@ -540,7 +572,64 @@ def face_ww2(t):
     return np.clip(f * a + bg * (1 - a), 0, 255).astype(np.uint8)
 
 
-# ------------------------------------------------------------------ 6. phone flip: cells -> him (with the WW2 film behind)
+# ------------------------------------------------------------------ 6. jacket embroidery portal (in to the cells, back out to him)
+_tpl = {}
+
+
+def jacket_point(t, img, ref_t, ref_xy):
+    """Track the embroidery (parrot + red flower) on his jacket by template matching against a reference frame."""
+    if ref_t not in _tpl:
+        r = cv2.cvtColor(zoom12(FACE.get(ref_t)), cv2.COLOR_BGR2GRAY)
+        x, y = int(ref_xy[0]), int(ref_xy[1])
+        _tpl[ref_t] = r[y - 90:y + 90, x - 90:x + 90].copy()
+    tpl = _tpl[ref_t]
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    x0, y0 = int(ref_xy[0]) - 90 - 150, int(ref_xy[1]) - 90 - 150
+    x0, y0 = max(0, x0), max(0, y0)
+    win = g[y0:min(H, y0 + 480), x0:min(W, x0 + 480)]
+    res = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED)
+    _, best, _, (bx, by) = cv2.minMaxLoc(res)
+    if best < 0.35:
+        return np.float32(ref_xy)
+    return np.float32([x0 + bx + 90, y0 + by + 90])
+
+
+def zoom_to(img, Z, P, Sxy):
+    Z = max(1.0, Z)                                                     # clamp the target so the frame never shows past its edge
+    sx = min(max(Sxy[0], W - Z * (W - P[0])), Z * P[0]); sy = min(max(Sxy[1], H - Z * (H - P[1])), Z * P[1])
+    M = np.float32([[Z, 0, sx - P[0] * Z], [0, Z, sy - P[1] * Z]])
+    return cv2.warpAffine(img, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+
+def zoom_blur(img, Zs, P, Ss):
+    return (sum(zoom_to(img, Z, P, S).astype(np.float32) for Z, S in zip(Zs, Ss)) / len(Zs)).astype(np.uint8)
+
+
+def jacket_in(t):
+    base = face_sepia(t)
+    P = jacket_point(t, zoom12(FACE.get(t)), 7.20, (962, 1380))
+    Zs, Ss = [], []
+    for k in range(3):
+        q = min(1.0, max(0.0, (t + (k - 1) / 90 - JK_IN0) / (JK_IN1 - JK_IN0)))
+        Zs.append(JZ ** (q ** 2.4)); e = ease(q); Ss.append((lerp(P[0], W / 2, e), lerp(P[1], H / 2, e)))
+    img = zoom_blur(base, Zs, P, Ss)
+    a = ease((t - (JK_IN1 - 0.08)) / 0.16)                             # the red flower dissolves into the red cancer cells
+    return img if a <= 0 else (img * (1 - a) + cells(t) * a).astype(np.uint8)
+
+
+def jacket_out(t):
+    base = face_ww2(t)
+    P = jacket_point(t, zoom12(FACE.get(t)), 11.80, (960, 1345))
+    Zs, Ss = [], []
+    for k in range(3):
+        q = min(1.0, max(0.0, (t + (k - 1) / 90 - JK_OUTX) / (JK_OUT1 - JK_OUTX)))
+        e = ease_out(q); Zs.append(JZ ** (1 - e)); Ss.append((lerp(W / 2, P[0], ease(q)), lerp(H / 2, P[1], ease(q))))
+    img = zoom_blur(base, Zs, P, Ss)
+    a = 1 - ease((t - (JK_OUTX - 0.04)) / 0.12)                         # cells dissolve into the embroidery
+    return img if a <= 0 else (img * (1 - a) + cells(t) * a).astype(np.uint8)
+
+
+# ------------------------------------------------------------------ (old) phone flip, no longer used: cells -> him (with the WW2 film behind)
 A0, A1, B1, C1 = 10.80, 11.10, 11.55, 12.05
 
 
@@ -576,17 +665,19 @@ def frame(t):
         return old_film(zoom_about(img, open_zoom(t)), t)
     if t < P3:
         return photo_flip(t)
-    if t < T_CELL0:
+    if t < JK_IN0:
         return face_sepia(t)
-    if t < A0:
+    if t < JK_IN1 + 0.08:
+        return jacket_in(t)
+    if t < JK_OUTX - 0.04:
         return cells(t)
-    if t < C1:
-        return phone_flip(t)
+    if t < JK_OUT1:
+        return jacket_out(t)
     return face_ww2(t)
 
 
-CAPS = [(0.08, 0.70, "CHEMOTHERAPY"), (0.74, 2.90, "= *GENERAL DYER*"), (2.94, 5.60, "DOESN'T SEE *WHO* IT KILLS"),
-        (5.78, 7.47, "KILLS ALL *DIVIDING* CELLS"), (12.46, 15.80, "BORN FROM *WAR GAS*")]
+CAPS = [(0.08, 0.70, "*CHEMOTHERAPY*"), (0.74, 2.90, "LIKE *GENERAL DYER*"), (2.94, 5.60, "KILLS *WITHOUT LOOKING*"),
+        (5.78, 6.95, "ALL *DIVIDING* CELLS"), (11.45, 13.15, "FOUND IN *WORLD WAR 2*"), (13.20, 15.80, "FROM *WAR GAS*")]
 
 
 def draw_caption(img, t, y=870, size=64):
@@ -596,7 +687,14 @@ def draw_caption(img, t, y=870, size=64):
     f = ImageFont.truetype(FONT, size); parts = txt.split("*"); ws = [d.textlength(p, font=f) for p in parts]
     x = (W - sum(ws)) / 2
     for i, (p, w) in enumerate(zip(parts, ws)):
-        for o in (4, 3): d.text((x + o, y + o), p, font=f, fill=(0, 0, 0), anchor="lm")
+        x += w
+    sh = Image.new("L", im.size, 0); ds = ImageDraw.Draw(sh); x = (W - sum(ws)) / 2
+    for p, w in zip(parts, ws):
+        ds.text((x + 2, y + 5), p, font=f, fill=200, anchor="lm"); x += w
+    from PIL import ImageFilter
+    sh = sh.filter(ImageFilter.GaussianBlur(7))                       # soft drop shadow, no outline
+    im = Image.composite(Image.new("RGB", im.size, (0, 0, 0)), im, sh); d = ImageDraw.Draw(im); x = (W - sum(ws)) / 2
+    for i, (p, w) in enumerate(zip(parts, ws)):
         d.text((x, y), p, font=f, fill=(232, 40, 52) if i % 2 else (255, 255, 255), anchor="lm"); x += w
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 

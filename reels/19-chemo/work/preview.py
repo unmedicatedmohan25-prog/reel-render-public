@@ -2,7 +2,7 @@
 import subprocess, numpy as np, cv2, fx
 
 N = int(round(fx.END * fx.FPS))
-WH = [(0.40, -15), (5.33, -14), (10.68, -14)]          # speed ramp, photo flip, phone flip
+WH = [(0.40, -15), (5.33, -14), (7.05, -15), (10.90, -15)]   # speed ramp, photo flip, into the jacket, out of the cells
 inputs = ["-ss", "0", "-t", f"{fx.END:.3f}", "-i", "cut.mp4"]
 filt = ["[1:a]atrim=0:%.3f,asetpts=PTS-STARTPTS[v0]" % fx.END]
 for i, (t, db) in enumerate(WH):
