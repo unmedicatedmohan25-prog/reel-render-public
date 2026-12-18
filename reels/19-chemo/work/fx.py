@@ -14,7 +14,7 @@ import os, sys, json, subprocess, numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
 
 W, H, FPS = 1080, 1920, 30
-END = 16.30
+END = 35.06                                  # = sum of the reel.json pieces (kit total_dur)
 B = "../broll/"
 FONT = "../../../kit/assets/Satoshi-Black.otf"
 ACC = (52, 40, 232)                       # BGR of the reel accent (232, 40, 52)
@@ -557,7 +557,7 @@ def person_mask(t, raw):
     g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
     a = np.clip((cv2.ximgproc.guidedFilter(g, a.astype(np.float32), 8, 1e-4) - 0.2) / 0.55, 0, 1)
     k = int(round(t * FPS))
-    if _prev_mask["k"] == k - 1 and abs(t - 11.45) > 0.02:             # temporal smoothing in sequential render, not across the cut
+    if _prev_mask["k"] == k - 1 and min(abs(t - c) for c in (11.45, 18.91, 25.80)) > 0.02:             # temporal smoothing in sequential render, not across the cut
         a = 0.6 * a + 0.4 * _prev_mask["a"]
     _prev_mask.update(k=k, a=a)
     return cv2.resize(a, (W, H), interpolation=cv2.INTER_LINEAR)
@@ -668,6 +668,103 @@ def phone_flip(t):
     return (sum(subs) / len(subs)).astype(np.uint8)
 
 
+
+# ------------------------------------------------------------------ 7. rest of the reel (16.3 -> end): B-roll, him cut out over B-roll, 90 % counter
+def _br(f, w, h):
+    return Reader(B + f, w, h)
+
+
+BR = {   # name: (reader, clip start s, crop centre x in the clip[, crop centre y, zoom])
+    "crowd": (_br("mk_4401.mp4", 1920, 1080), 3.0, 960),      # lakhon log
+    "girl": (_br("mk_5551.mp4", 1280, 720), 13.0, 780),       # childhood leukemia -> 1950s (old film)
+    "smile": (_br("mk_5550.mp4", 1280, 720), 15.0, 470, 560, 1.45),   # aaj 90 % survive (the girl, smiling)
+    "ivmon": (_br("mk_46366.mp4", 1280, 720), 2.0, 330),      # side effects
+    "wig": (_br("mk_48080.mp4", 1280, 720), 1.0, 300),        # hair fall (wig comes off)
+    "stomach": (_br("mk_45697.mp4", 1280, 720), 4.0, 640),    # vomiting
+    "sleepy": (_br("mk_51405.mp4", 1080, 1920), 9.0, 540),    # thakaan
+    "bald": (_br("mk_48080.mp4", 1280, 720), 9.0, 340),       # temporary: she smiles, bald
+    "gym": (_br("mk_42898.mp4", 1920, 1080), 2.0, 880),       # exercise
+}
+CROWD0, GIRL0, OLD0, SMILE0, SIDE0, TEMP0, FACE2, GYM0, FACE3 = 17.28, 18.82, 21.20, 23.95, 26.45, 30.02, 30.88, 32.25, 33.76
+MONTAGE = [(27.80, "wig"), (28.62, "stomach"), (29.30, "sleepy")]   # full-screen, one shot per side effect
+
+
+def broll(name, t, t0, dur=2.0, film=False):
+    rd, ss, cx = BR[name][:3]
+    cy, z0 = (BR[name][3], BR[name][4]) if len(BR[name]) > 3 else (None, 1.0)
+    tt = step(t) if film else t
+    img = rd.get(ss + max(0.0, tt - t0))
+    return view(img, cx, img.shape[0] / 2 if cy is None else cy, z0 * (1.0 + 0.06 * ease((t - t0) / max(0.5, dur))))[0]
+
+
+def face_cut(t, bg, z):
+    raw = FACE.get(t)
+    a = zoom_about(person_mask(t, raw), z)[..., None]
+    f = zoom_about(raw, z).astype(np.float32)
+    return np.clip(f * a + bg.astype(np.float32) * (1 - a), 0, 255).astype(np.uint8)
+
+
+def crowd_shot(t):
+    z = 1.2 - 0.12 * ease_out((t - CROWD0) / 0.4)
+    room = zoom_about(FACE.get(t), z).astype(np.float32)
+    bg = broll("crowd", t, CROWD0, 1.6).astype(np.float32)
+    q = ease((t - CROWD0) / 0.2)                                       # his room gives way to the crowd behind him
+    return face_cut(t, room * (1 - q) + bg * q, z)
+
+
+def girl_shot(t):
+    img = broll("girl", t, GIRL0, OLD0 + 2.75 - GIRL0, film=t >= OLD0 + 0.12)
+    return old_film(img, t, ease((t - OLD0) / 0.3))                    # "1950s": the same ward turns into old film
+
+
+def counter(img, t):
+    """'90% SURVIVE' at the caption line: the number counts up from 0 as he says it (no kit caption here)."""
+    q = ease_out((t - 24.12) / 0.8)
+    n = int(round(90 * q))
+    txt = f"*{n}%* SURVIVE"
+    im = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)); f = ImageFont.truetype(FONT, 76)
+    d = ImageDraw.Draw(im); parts = txt.split("*"); ws = [d.textlength(p, font=f) for p in parts]
+    x0 = (W - d.textlength("90% SURVIVE", font=f)) / 2; y = 870
+    sh = Image.new("L", im.size, 0); ds = ImageDraw.Draw(sh); x = x0
+    for p, w in zip(parts, ws):
+        ds.text((x + 2, y + 5), p, font=f, fill=200, anchor="lm"); x += w
+    from PIL import ImageFilter
+    sh = sh.filter(ImageFilter.GaussianBlur(7))
+    im = Image.composite(Image.new("RGB", im.size, (0, 0, 0)), im, sh); d = ImageDraw.Draw(im); x = x0
+    for i, (p, w) in enumerate(zip(parts, ws)):
+        d.text((x, y), p, font=f, fill=(196, 58, 72) if i % 2 else (255, 255, 255), anchor="lm"); x += w
+    return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+
+
+def smile_shot(t):
+    img = broll("smile", t, SMILE0, SIDE0 - SMILE0)
+    return counter(img, t) if 24.03 <= t < 25.80 else img             # the kit caption takes over at 25.90
+
+
+def side_shot(t):
+    if t < MONTAGE[0][0]:                                              # "chemo ke side effects": him over the IV + monitor
+        return face_cut(t, broll("ivmon", t, SIDE0, MONTAGE[0][0] - SIDE0), 1.08)
+    i = max(k for k in range(len(MONTAGE)) if t >= MONTAGE[k][0])
+    t0, name = MONTAGE[i]
+    return broll(name, t, t0, 0.8)
+
+
+def rest(t):
+    if t < CROWD0: return face_ww2(t) if t < WW1 + 0.2 else face_full(t)
+    if t < GIRL0: return crowd_shot(t)
+    if t < SMILE0: return girl_shot(t)
+    if t < SIDE0: return smile_shot(t)
+    if t < TEMP0: return side_shot(t)
+    if t < FACE2: return broll("bald", t, TEMP0, FACE2 - TEMP0)
+    if t < GYM0: return face_full(t)
+    if t < FACE3: return broll("gym", t, GYM0, FACE3 - GYM0)
+    return face_full(t)
+
+
+def in_cutout(t):
+    return P0 <= t < BG1 or 11.40 <= t < WW1 + 0.2 or CROWD0 <= t < GIRL0 or SIDE0 <= t < MONTAGE[0][0]
+
+
 # ------------------------------------------------------------------ timeline
 def frame(t):
     if t < T_MORPH0:
@@ -692,7 +789,7 @@ def frame(t):
         return cells(t)
     if t < JK_OUT1:
         return jacket_out(t)
-    return face_ww2(t)
+    return rest(t)
 
 
 CAPS = [(0.08, 0.70, "*CHEMOTHERAPY*"), (0.74, 2.90, "LIKE *GENERAL DYER*"), (2.94, 5.60, "KILLS *WITHOUT LOOKING*"),
@@ -742,7 +839,7 @@ def sheet():
 
 def render_range(n0, n1):
     os.makedirs("anim/fx", exist_ok=True)
-    if n0 > 0 and ((n0 - 1) / FPS >= 11.40 or P0 <= (n0 - 1) / FPS < BG1):   # warm up the mask smoothing across chunk borders
+    if n0 > 0 and in_cutout((n0 - 1) / FPS) and in_cutout(n0 / FPS):      # warm up the mask smoothing across chunk borders
         person_mask((n0 - 1) / FPS, FACE.get((n0 - 1) / FPS))
     for n in range(n0, n1):
         cv2.imwrite(f"anim/fx/{n:05d}.jpg", frame(n / FPS), [cv2.IMWRITE_JPEG_QUALITY, 94])
@@ -756,7 +853,7 @@ if __name__ == "__main__":
         render_range(int(sys.argv[2]), int(sys.argv[3]))
     else:
         N = int(round(END * FPS)); nw = int(sys.argv[2]) if len(sys.argv) > 2 else 4
-        cuts = [0, 40, 80, 130, 190, 250, 324, 345, 365, 390, 420, 455, N]                    # chunk borders at shot changes (keeps readers sequential)
+        cuts = [0, 40, 80, 130, 190, 250, 324, 345, 365, 390, 420, 455, 490, 518, 565, 636, 718, 793, 850, 900, 926, 968, 1013, N]                    # chunk borders at shot changes (keeps readers sequential)
         cuts = sorted(set(cuts))
         jobs = [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1)]
         procs, q = [], list(jobs)
