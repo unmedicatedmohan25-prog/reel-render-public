@@ -376,7 +376,8 @@ def card_bg(t, warm):
 
 
 # ------------------------------------------------------------------ 3. photo-print flip: painting -> him
-P0, P1, P2, P3 = 5.45, 5.75, 6.08, 6.42     # pull back | flip | push in
+P0, P1 = 5.62, 5.90                          # he appears in front of the painting (cut-out, like the WW2 shot), before "Aur saare" 5.78
+BG0, BG1 = 6.25, 6.95                        # the painting behind him dissolves into his room
 COL0, COL1 = 6.00, 7.20                      # old film -> today, gradually (sepia, grain, vignette fade together)
 
 
@@ -385,8 +386,28 @@ def face_full(t):
 
 
 def face_sepia(t):
-    amt = 1 - ease_io((t - COL0) / (COL1 - COL0))
-    return old_film(face_full(t), t, amt, weave=False)
+    """Him cut out in front of the painting -> painting dissolves into his room -> old film fades to today's colour."""
+    amt = 1 - ease((t - COL0) / (COL1 - COL0))
+    a = ease_out((t - P0) / (P1 - P0))                                 # appear: fade + settle from 1.07 (no slide)
+    q = ease_io((t - BG0) / (BG1 - BG0))
+    room = face_full(t)
+    if a >= 1 and q >= 1:
+        return old_film(room, t, amt, weave=False)
+    raw = FACE.get(t)
+    m = zoom12(person_mask(t, raw))
+    sc = lerp(1.07, 1.0, a)
+    if sc > 1.0005:                                                    # settle about his chest
+        M = np.float32([[sc, 0, (1 - sc) * W / 2], [0, sc, (1 - sc) * H * 0.62]])
+        fg = cv2.warpAffine(room, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        m = cv2.warpAffine(m, M, (W, H), flags=cv2.INTER_LINEAR)
+    else:
+        fg = room
+    bg = zoom_about(paint_shot(t), 1.2).astype(np.float32)
+    if q > 0:
+        bg = bg * (1 - q) + room.astype(np.float32) * q
+    al = (m * a)[..., None]
+    out = np.clip(fg.astype(np.float32) * al + bg * (1 - al), 0, 255).astype(np.uint8)
+    return old_film(out, t, max(amt, 1.0 if t < COL0 else amt), weave=t < P1)
 
 
 def photo_flip(t):
@@ -663,8 +684,6 @@ def frame(t):
         img = None
     if img is not None:
         return old_film(zoom_about(img, open_zoom(t)), t)
-    if t < P3:
-        return photo_flip(t)
     if t < JK_IN0:
         return face_sepia(t)
     if t < JK_IN1 + 0.08:
@@ -723,7 +742,7 @@ def sheet():
 
 def render_range(n0, n1):
     os.makedirs("anim/fx", exist_ok=True)
-    if n0 > 0 and (n0 - 1) / FPS >= 11.40:                            # warm up the mask smoothing across chunk borders
+    if n0 > 0 and ((n0 - 1) / FPS >= 11.40 or P0 <= (n0 - 1) / FPS < BG1):   # warm up the mask smoothing across chunk borders
         person_mask((n0 - 1) / FPS, FACE.get((n0 - 1) / FPS))
     for n in range(n0, n1):
         cv2.imwrite(f"anim/fx/{n:05d}.jpg", frame(n / FPS), [cv2.IMWRITE_JPEG_QUALITY, 94])
