@@ -683,9 +683,14 @@ BR = {   # name: (reader, clip start s, crop centre x in the clip[, crop centre 
     "stomach": (_br("mk_45697.mp4", 1280, 720), 4.0, 640),    # vomiting
     "sleepy": (_br("mk_51405.mp4", 1080, 1920), 9.0, 540),    # thakaan
     "bald": (_br("mk_48080.mp4", 1280, 720), 9.0, 340),       # temporary: she smiles, bald
-    "gym": (_br("mk_42898.mp4", 1920, 1080), 2.0, 880),       # exercise
+    "gym": (_br("mk_42898_4k.mp4", 3840, 2160), 2.0, 1760),   # exercise (4K source: sharp full screen)
 }
-CROWD0, GIRL0, OLD0, SMILE0, SIDE0, TEMP0, FACE2, GYM0, FACE3 = 17.28, 18.82, 21.20, 23.95, 26.45, 30.02, 30.88, 32.25, 33.76
+CROWD0, GIRL0, OLD0, SMILE0, SIDE0, TEMP0, FACE2, GYM0, FACE3 = 17.28, 18.82, 21.20, 23.95, 26.45, 30.02, 30.88, 32.08, 33.76
+# 720p stock clips play in the kit's split view (panel on top, him below): frames anim/split/00000.jpg = reel time SPLIT_T0
+SPLIT_T0, SPLIT_T1 = 19.15, 31.20                 # = reel.json split segment t0 (t - lead) ... after the roll back to full
+DIVH = 1152
+PANEL = {"girl": (780, 360, 1.0), "smile": (470, 470, 1.15), "ivmon": (360, 360, 1.0), "wig": (330, 340, 1.0),
+         "stomach": (640, 360, 1.0), "sleepy": (540, 1000, 1.0), "bald": (340, 360, 1.0)}   # crop centre + zoom in the 1080x1152 panel
 MONTAGE = [(27.80, "wig"), (28.62, "stomach"), (29.30, "sleepy")]   # full-screen, one shot per side effect
 
 
@@ -717,22 +722,32 @@ def girl_shot(t):
     return old_film(img, t, ease((t - OLD0) / 0.3))                    # "1950s": the same ward turns into old film
 
 
+def box_caption(im, txt, y, sz=72):
+    """Same look as the kit's cap_style "box": white words with a black outline, keyword white on a solid accent box."""
+    from PIL import ImageFilter
+    f = ImageFont.truetype(FONT, sz); d0 = ImageDraw.Draw(im)
+    px, py, gap, sw = int(sz * 0.22), int(sz * 0.12), int(sz * 0.10), max(2, int(round(sz * 0.085)))
+    bb = d0.textbbox((0, 0), "HG", font=f); th = bb[3] - bb[1]
+    segs = [(p.strip() if i % 2 else p, i % 2 == 1) for i, p in enumerate(txt.split("*")) if p.strip()]
+    ws = [d0.textlength(p, font=f) + (2 * px + 2 * gap if hh else 0) for p, hh in segs]
+    lay = Image.new("RGBA", im.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+    x = (im.width - sum(ws)) / 2; top = y - th / 2; yt = top - bb[1]
+    for (p, hh), w in zip(segs, ws):
+        if hh:
+            d.rounded_rectangle((x + gap, top - py, x + w - gap, top + th + py), int(sz * 0.16), fill=(196, 58, 72, 255))
+            d.text((x + gap + px, yt), p, font=f, fill=(255, 255, 255, 255))
+        else:
+            d.text((x, yt), p, font=f, fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(0, 0, 0, 255))
+        x += w
+    sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); sh.putalpha(lay.getchannel("A").filter(ImageFilter.GaussianBlur(10)).point(lambda v: int(v * 0.75)))
+    im = im.convert("RGBA"); im.alpha_composite(sh, (0, 6)); im.alpha_composite(lay)
+    return im.convert("RGB")
+
+
 def counter(img, t):
     """'90% SURVIVE' at the caption line: the number counts up from 0 as he says it (no kit caption here)."""
-    q = ease_out((t - 24.12) / 0.8)
-    n = int(round(90 * q))
-    txt = f"*{n}%* SURVIVE"
-    im = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)); f = ImageFont.truetype(FONT, 76)
-    d = ImageDraw.Draw(im); parts = txt.split("*"); ws = [d.textlength(p, font=f) for p in parts]
-    x0 = (W - d.textlength("90% SURVIVE", font=f)) / 2; y = 870
-    sh = Image.new("L", im.size, 0); ds = ImageDraw.Draw(sh); x = x0
-    for p, w in zip(parts, ws):
-        ds.text((x + 2, y + 5), p, font=f, fill=200, anchor="lm"); x += w
-    from PIL import ImageFilter
-    sh = sh.filter(ImageFilter.GaussianBlur(7))
-    im = Image.composite(Image.new("RGB", im.size, (0, 0, 0)), im, sh); d = ImageDraw.Draw(im); x = x0
-    for i, (p, w) in enumerate(zip(parts, ws)):
-        d.text((x, y), p, font=f, fill=(196, 58, 72) if i % 2 else (255, 255, 255), anchor="lm"); x += w
+    n = int(round(90 * ease_out((t - 24.12) / 0.8)))
+    im = box_caption(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), f"*{n}%* SURVIVE", 870)
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 
@@ -749,7 +764,57 @@ def side_shot(t):
     return broll(name, t, t0, 0.8)
 
 
+def pcrop(img, cx, cy, z):
+    """Cover a 1080 x 1152 panel (no stretching); the crop window is kept inside the clip."""
+    h0, w0 = img.shape[:2]; sc = max(W / w0, DIVH / h0) * z
+    cw, ch = W / sc, DIVH / sc
+    cx = min(max(cx, cw / 2), w0 - cw / 2); cy = min(max(cy, ch / 2), h0 - ch / 2)
+    M = np.float32([[sc, 0, W / 2 - sc * cx], [0, sc, DIVH / 2 - sc * cy]])
+    return cv2.warpAffine(img, M, (W, DIVH), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def pshot(name, t, t0, dur, src_t=None):
+    rd, ss = BR[name][:2]; cx, cy, z = PANEL[name]
+    img = rd.get(ss + max(0.0, t - t0) if src_t is None else src_t)
+    return pcrop(img, cx, cy, z * (1.0 + 0.05 * ease((t - t0) / max(0.5, dur))))
+
+
+def split_panel(t):
+    if t < SMILE0:                                                     # leukemia ward -> "1950s": same ward turns to old film
+        film = t >= OLD0 + 0.12
+        tt = step(t) if film else t
+        img = pshot("girl", tt, GIRL0, SMILE0 - GIRL0)
+        a = ease((t - OLD0) / 0.3)
+        if a > 0:
+            img = cv2.resize(old_film(cv2.resize(img, (W, H)), t, a), (W, DIVH), interpolation=cv2.INTER_AREA)
+        return img
+    if t < SIDE0:
+        img = pshot("smile", t, SMILE0, SIDE0 - SMILE0)
+        return counter(img, t) if 24.03 <= t < 25.80 else img
+    if t < MONTAGE[0][0]:
+        return pshot("ivmon", t, SIDE0, MONTAGE[0][0] - SIDE0)
+    if t < MONTAGE[1][0]:                                              # "hair fall": speed through the wig coming off (clip 2.75 -> 4.40 s)
+        ct = 2.75 + 1.65 * (t - MONTAGE[0][0]) / (MONTAGE[1][0] - MONTAGE[0][0])
+        return pshot("wig", t, MONTAGE[0][0], 0.8, src_t=ct)
+    if t < MONTAGE[2][0]:
+        return pshot("stomach", t, MONTAGE[1][0], 0.7)
+    if t < TEMP0:                                                      # tiredness: dark clip, lifted so it reads on a phone
+        img = pshot("sleepy", t, MONTAGE[2][0], 0.7).astype(np.float32) / 255
+        return np.clip(255 * 1.06 * img ** 0.72, 0, 255).astype(np.uint8)
+    return pshot("bald", t, TEMP0, SPLIT_T1 - TEMP0)
+
+
+def render_split():
+    os.makedirs("anim/split", exist_ok=True)
+    n = int(round((SPLIT_T1 - SPLIT_T0) * FPS)) + 1
+    for i in range(n):
+        cv2.imwrite(f"anim/split/{i:05d}.jpg", split_panel(SPLIT_T0 + i / FPS), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    print("anim/split", n, "frames")
+
+
 def rest(t):
+    if 19.40 <= t < GYM0 - 0.01:                                       # kit split view / kit full view here: fx frames unused
+        return np.zeros((H, W, 3), np.uint8)
     if t < CROWD0: return face_ww2(t) if t < WW1 + 0.2 else face_full(t)
     if t < GIRL0: return crowd_shot(t)
     if t < SMILE0: return girl_shot(t)
@@ -762,7 +827,7 @@ def rest(t):
 
 
 def in_cutout(t):
-    return P0 <= t < BG1 or 11.40 <= t < WW1 + 0.2 or CROWD0 <= t < GIRL0 or SIDE0 <= t < MONTAGE[0][0]
+    return P0 <= t < BG1 or 11.40 <= t < WW1 + 0.2 or CROWD0 <= t < GIRL0
 
 
 # ------------------------------------------------------------------ timeline
@@ -849,6 +914,8 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "sheet"
     if mode == "sheet":
         sheet()
+    elif mode == "split":
+        render_split()
     elif mode == "chunk":
         render_range(int(sys.argv[2]), int(sys.argv[3]))
     else:

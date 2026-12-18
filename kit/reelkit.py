@@ -495,6 +495,8 @@ class Reel:
             if ch: parts.append((ch, hl))
             hl = not hl
         d0 = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+        if self.c.get("cap_style") == "box":                           # white words, black outline; keyword white on a solid accent box
+            return self.styled_box(parts, sz, f, d0)
         lay = Image.new("RGBA", (int(sum(d0.textlength(p, font=f) for p, _ in parts)) + 60, sz + 60), (0, 0, 0, 0))
         d = ImageDraw.Draw(lay); x = 30
         sw = int(round(self.c.get("cap_stroke", 0) * sz / 64))          # black outline for contrast ("cap_stroke" px at size 64)
@@ -508,6 +510,35 @@ class Reel:
         out = Image.new("RGBA", lay.size, (0, 0, 0, 0))   # heavy soft shadow + tight contact shadow, no outline
         out.alpha_composite(wide, (0, 5)); out.alpha_composite(tight, (0, 3)); out.alpha_composite(lay)
         return out
+
+    def styled_box(self, parts, sz, f, d0):
+        """cap_style "box": readable on any background (sepia, white walls, dark rooms)."""
+        from PIL import Image, ImageDraw, ImageFilter
+        px, py, gap = int(sz * 0.22), int(sz * 0.12), int(sz * 0.10)
+        sw = max(2, int(round(sz * 0.085)))
+        bb = d0.textbbox((0, 0), "HG", font=f)                        # cap-height box so every box is the same size
+        th = bb[3] - bb[1]
+        segs = []
+        for p, hh in parts:
+            p2 = p.strip() if hh else p
+            if p2: segs.append((p2, hh))
+        widths = [d0.textlength(p, font=f) + (2 * px + 2 * gap if hh else 0) for p, hh in segs]
+        Wd, Hd = int(sum(widths)) + 80, th + 2 * py + 80
+        lay = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0)); boxes = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
+        txt = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0)); d = ImageDraw.Draw(txt); db = ImageDraw.Draw(boxes)
+        x, top = 40, 40 + py; ytxt = top - bb[1]
+        for (p, hh), w in zip(segs, widths):
+            if hh:
+                x0 = x + gap
+                db.rounded_rectangle((x0, top - py, x0 + w - 2 * gap, top + th + py), int(sz * 0.16), fill=self.acc + (255,))
+                d.text((x0 + px, ytxt), p, font=f, fill=(255, 255, 255, 255))
+            else:
+                d.text((x, ytxt), p, font=f, fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(0, 0, 0, 255))
+            x += w
+        al = Image.fromarray(np.maximum(np.array(boxes)[..., 3], np.array(txt)[..., 3]))
+        sh = Image.new("RGBA", lay.size, (0, 0, 0, 0)); sh.putalpha(al.filter(ImageFilter.GaussianBlur(10)).point(lambda v: int(v * 0.75)))
+        lay.alpha_composite(sh, (0, 6)); lay.alpha_composite(boxes); lay.alpha_composite(txt)
+        return lay
 
     def put(self, canvas, lay, cx, cy, p, al, scale=None):
         from PIL import Image
