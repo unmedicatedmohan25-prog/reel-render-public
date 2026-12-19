@@ -5,3 +5,4 @@ kit/assets/
 *.jpg
 *.webp
 *.wav
+__pycache__/
