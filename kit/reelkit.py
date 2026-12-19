@@ -331,7 +331,7 @@ class Reel:
         rel = max(0.0, t - seg["t0"])
         ext = os.path.splitext(src)[1].lower()
         if os.path.isdir(src):                                       # animation frames: 00000.jpg = first frame of this segment
-            k = int(round(rel * FPS)) + seg.get("frame_offset", 0)
+            k = max(0, int(round((t - seg["t0"]) * FPS)) + seg.get("frame_offset", 0))   # may start before t0 (roll-in)
             for d in range(0, 60):
                 for q in (k - d, k + d):
                     p = os.path.join(src, f"{q:05d}.jpg")
@@ -649,9 +649,12 @@ class Reel:
     def held_zoom(self, img, t):
         """"hold_zoom": {"to": 1.2, "in": 3.0, "cy": 960} -> zoom 1.0 -> to over the first `in` s, then held for the whole reel."""
         hz = self.c.get("hold_zoom")
-        if not hz or self.segs[self.seg_at(t)].get("nozoom"):         # "nozoom": pre-rendered frames that already contain the zoom
+        if not hz:
             return img
         z = 1.0 + (hz.get("to", 1.05) - 1.0) * ease(min(1.0, t / hz.get("in", 3.0)))
+        A, B, q = self.state(t)                                        # "nozoom": pre-rendered frames that already contain the zoom
+        za, zb = (1.0 if A.get("nozoom") else z), (1.0 if B.get("nozoom") else z)
+        z = za + (zb - za) * q                                         # rolls between zoomed and nozoom segments blend the zoom
         if z <= 1.0001:
             return img
         cy = hz.get("cy", H / 2)

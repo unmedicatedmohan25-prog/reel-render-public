@@ -376,9 +376,9 @@ def card_bg(t, warm):
 
 
 # ------------------------------------------------------------------ 3. photo-print flip: painting -> him
-P0, P1 = 5.62, 5.90                          # he appears in front of the painting (cut-out, like the WW2 shot), before "Aur saare" 5.78
-BG0, BG1 = 6.25, 6.95                        # the painting behind him dissolves into his room
-COL0, COL1 = 6.00, 7.20                      # old film -> today, gradually (sepia, grain, vignette fade together)
+P0, P1 = 5.62, 6.00                          # he appears in front of the painting (cut-out, like the WW2 shot), before "Aur saare" 5.78
+BG0, BG1 = 6.10, 6.95                        # the painting behind him dissolves into his room
+COL0, COL1 = 5.95, 7.45                      # old film -> today, gradually (sepia, grain, vignette fade together)
 
 
 def face_full(t):
@@ -426,7 +426,7 @@ def photo_flip(t):
 
 
 # ------------------------------------------------------------------ 4. cell animation 7.47 -> 10.80 (+ inside the phone to 11.5)
-T_CELL0 = 7.47
+T_CELL0 = 7.85
 GROUPS = {   # colour BGR, hit time (word "cancer" 8.50, "marrow" 9.46, "hair" 10.52), label, label anchor
     "cancer": ((70, 72, 196), 8.42, "CANCER CELL"),
     "marrow": ((196, 150, 104), 9.38, "BONE MARROW"),
@@ -463,8 +463,8 @@ def label(img, text, x, y, col, a):
     return cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
-JK_IN0, JK_IN1 = 6.95, 7.47        # push into the embroidery on his jacket -> the cells (red flower = red cancer cells)
-JK_OUT0, JK_OUTX, JK_OUT1 = 10.85, 11.12, 11.65   # cells push in -> his jacket embroidery -> pull back out to him
+JK_IN0, JK_IN1 = 6.85, 7.85        # push into the embroidery on his jacket -> the cells (red flower = red cancer cells)
+JK_OUT0, JK_OUTX, JK_OUT1 = 10.70, 11.05, 11.95   # cells push in -> his jacket embroidery -> pull back out to him
 JZ = 7.0                            # how far into the embroidery
 CANCER_F = (330.0, 560.0)
 
@@ -524,13 +524,13 @@ def cells(t):
         a = ease((t - (hit - 0.09)) / 0.22)
         gx, gy = CENTRES[kname]
         lx, ly = tf(W / 2 + (gx - W / 2) * z + (120 if kname != "marrow" else -60), H / 2 + (gy - 290 - H / 2) * z)
-        out = label(out, txt, int(lx), int(ly), col, a * (1 - ease((t - JK_OUT0) / 0.2)))
+        out = label(out, txt, int(lx), int(ly), col, a * (1 - ease((t - 10.85) / 0.2)))
     return out
 
 
 # ------------------------------------------------------------------ 5. him with the WW2 film behind (person cut-out)
 GAS_SHOTS = [(11.31, 166.0), (13.06, 328.0), (14.20, 267.2)]       # reel start (0.09 s before the word), film time
-WW0, WW1 = 15.75, 16.08                                             # dissolve back to his room
+WW0, WW1 = 15.45, 16.25                                             # dissolve back to his room
 _seg = None
 _prev_mask = {"k": None, "a": None}
 
@@ -579,7 +579,7 @@ def zoom_about(img, z, interp=cv2.INTER_LINEAR):
 
 def ww2_zoom(t):
     """1.2 (kit) -> 1.0 while the war film plays, so more of it shows around him -> 1.2 again before the hand-off."""
-    return 1.2 - 0.2 * ease((t - 12.05) / 0.45) + 0.2 * ease((t - 15.72) / 0.50)
+    return 1.2 - 0.2 * ease((t - 12.05) / 0.90) + 0.2 * ease((t - 15.30) / 0.90)
 
 
 def face_ww2(t):
@@ -687,7 +687,7 @@ BR = {   # name: (reader, clip start s, crop centre x in the clip[, crop centre 
 }
 CROWD0, GIRL0, OLD0, SMILE0, SIDE0, TEMP0, FACE2, GYM0, FACE3 = 17.28, 18.82, 21.20, 23.95, 26.45, 30.02, 30.88, 32.08, 33.76
 # 720p stock clips play in the kit's split view (panel on top, him below): frames anim/split/00000.jpg = reel time SPLIT_T0
-SPLIT_T0, SPLIT_T1 = 19.15, 31.20                 # = reel.json split segment t0 (t - lead) ... after the roll back to full
+SPLIT_T0, SPLIT_T1 = 18.60, 31.30                 # = reel.json split segment t0 (t - lead) ... after the roll back to full
 DIVH = 1152
 PANEL = {"girl": (780, 360, 1.0), "smile": (470, 470, 1.15), "ivmon": (360, 360, 1.0), "wig": (330, 340, 1.0),
          "stomach": (640, 360, 1.0), "sleepy": (540, 1000, 1.0), "bald": (340, 360, 1.0)}   # crop centre + zoom in the 1080x1152 panel
@@ -710,10 +710,10 @@ def face_cut(t, bg, z):
 
 
 def crowd_shot(t):
-    z = 1.2 - 0.12 * ease_out((t - CROWD0) / 0.4)
+    z = 1.2 - 0.12 * ease_out((t - CROWD0) / 0.4) + 0.12 * ease((t - 18.20) / 0.40)
     room = zoom_about(FACE.get(t), z).astype(np.float32)
     bg = broll("crowd", t, CROWD0, 1.6).astype(np.float32)
-    q = ease((t - CROWD0) / 0.2)                                       # his room gives way to the crowd behind him
+    q = ease((t - CROWD0) / 0.2) * (1 - ease((t - 18.20) / 0.40))     # crowd behind him, back to his room (zoom 1.2) by 18.60 for the kit
     return face_cut(t, room * (1 - q) + bg * q, z)
 
 
@@ -783,7 +783,7 @@ def split_panel(t):
     if t < SMILE0:                                                     # leukemia ward -> "1950s": same ward turns to old film
         film = t >= OLD0 + 0.12
         tt = step(t) if film else t
-        img = pshot("girl", tt, GIRL0, SMILE0 - GIRL0)
+        img = pshot("girl", tt, SPLIT_T0, SMILE0 - SPLIT_T0)
         a = ease((t - OLD0) / 0.3)
         if a > 0:
             img = cv2.resize(old_film(cv2.resize(img, (W, H)), t, a), (W, DIVH), interpolation=cv2.INTER_AREA)
@@ -812,6 +812,101 @@ def render_split():
     print("anim/split", n, "frames")
 
 
+# ---- exercise shot: his talking face on her (tracked, swap/faceswap.json from swap/track.py), then a push-in that lands on his face
+SWAP = json.load(open("swap/faceswap.json")) if os.path.exists("swap/faceswap.json") else None
+HER0 = np.float32([[1878, 727], [1875, 795]])          # her clip frame 61: between the eyes, mouth (4K)
+HIS0 = np.float32([[510, 590], [540, 765]])            # his reel frame 963 (cut.mp4): between the eyes, mouth
+FS0, FS1 = 32.30, 32.60                                # his face fades in on her (after the slide-in)
+PUSH0, PUSH1 = 33.12, FACE3                            # push in onto her (his) face -> lands exactly on him at 33.76
+
+
+def _tf(M, p):
+    M = np.float32(M); return p @ M[:, :2].T + M[:, 2]
+
+
+def _sim(p, q):
+    """2-point similarity p -> q (2x3)."""
+    u, v = p[1] - p[0], q[1] - q[0]
+    s_ = np.hypot(*v) / np.hypot(*u); a = np.arctan2(v[1], v[0]) - np.arctan2(u[1], u[0])
+    Rm = s_ * np.float32([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    return np.c_[Rm, q[0] - Rm @ p[0]].astype(np.float32)
+
+
+def gym_pts(t):
+    ih = min(max(int(round(t * FPS)) - SWAP["his_f0"], 0), len(SWAP["his"]) - 1)
+    jh = min(max(int(round((BR["gym"][1] + t - GYM0) * FPS)) - SWAP["her_f0"], 0), len(SWAP["her"]) - 1)
+    return _tf(SWAP["his"][ih], HIS0), _tf(SWAP["her"][jh], HER0)
+
+
+def face_on_gym(src, t):
+    a = ease((t - FS0) / (FS1 - FS0))
+    if a <= 0 or SWAP is None:
+        return src
+    his_p, her_p = gym_pts(t)
+    raw = FACE.get(t)
+    c = her_p.mean(0); x0, y0 = int(c[0] - 300), int(c[1] - 300); x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(src.shape[1], x0 + 600), min(src.shape[0], y0 + 600)
+    big = 1.3 - 0.3 * ease((t - PUSH0) / (PUSH1 - PUSH0))            # comic big head, back to true size as the camera lands
+    hc = her_p.mean(0)
+    M = _sim(his_p, hc + (her_p - hc) * big); M[:, 2] -= (x0, y0)
+    rw, rh = x1 - x0, y1 - y0
+    face = cv2.warpAffine(raw, M, (rw, rh), flags=cv2.INTER_AREA).astype(np.float32)
+    mk = np.zeros(raw.shape[:2], np.float32)
+    ec = his_p.mean(0) + (0, -5)                                       # forehead .. chin, glasses fully inside
+    cv2.ellipse(mk, (int(ec[0]), int(ec[1])), (185, 195), 0, 0, 360, 1.0, -1)
+    m = cv2.GaussianBlur(cv2.warpAffine(mk, M, (rw, rh)), (0, 0), 5)
+    base = src[y0:y1, x0:x1].astype(np.float32)
+    w = m > 0.6
+    if w.sum() > 100:                                                  # half-way colour match to her light (keeps him recognisable)
+        face = face + 0.5 * (base[w].mean(0) - face[w].mean(0))
+    al = (np.clip(m * 1.3, 0, 1) * a)[..., None]
+    out = np.clip(base * (1 - al) + face * al, 0, 255).astype(np.uint8)
+    res = src.copy()
+    res[y0:y1, x0:x1] = out
+    return res
+
+
+def _view_M(img, cx, cy, zoom):
+    ih, iw = img.shape[:2]
+    h = ih / zoom; w = h * W / H
+    if w > iw: w = iw; h = w * H / W
+    cx = min(max(cx, w / 2), iw - w / 2); cy = min(max(cy, h / 2), ih - h / 2)
+    return np.float32([[W / w, 0, -(cx - w / 2) * W / w], [0, H / h, -(cy - h / 2) * H / h]])
+
+
+def gym_M(t, src):
+    _, ss, cx = BR["gym"][:3]
+    M0 = _view_M(src, cx, src.shape[0] / 2, 1.0 + 0.06 * ease((t - GYM0) / (FACE3 - GYM0)))
+    q = ease((t - PUSH0) / (PUSH1 - PUSH0))
+    if q <= 0 or SWAP is None:
+        return M0
+    his_p, her_p = gym_pts(t)
+    A0 = _tf(M0, her_p)                                                # her face on screen now
+    zm = np.float32([[1.2, 0, (1 - 1.2) * W / 2], [0, 1.2, (1 - 1.2) * H / 2]])
+    A1 = _tf(zm, his_p)                                                # his face in face_full (zoom 1.2)
+    c = A0.mean(0) * (1 - q) + A1.mean(0) * q
+    v0, v1 = A0[1] - A0[0], A1[1] - A1[0]
+    L = np.exp(np.log(np.hypot(*v0)) * (1 - q) + np.log(np.hypot(*v1)) * q)
+    an = np.arctan2(v0[1], v0[0]) * (1 - q) + np.arctan2(v1[1], v1[0]) * q
+    d = 0.5 * L * np.float32([np.cos(an), np.sin(an)])
+    return _sim(her_p, np.float32([c - d, c + d]))
+
+
+def gym_shot(t):
+    rd, ss = BR["gym"][:2]
+    src = face_on_gym(rd.get(ss + max(0.0, t - GYM0)), t)
+    if t < PUSH0:
+        return cv2.warpAffine(src, gym_M(t, src), (W, H), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REFLECT)
+    acc = np.zeros((H, W, 3), np.float32)
+    for dt in (-1 / 100, -1 / 200, 0.0, 1 / 200, 1 / 100):            # light motion blur through the push
+        acc += cv2.warpAffine(src, gym_M(t + dt, src), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    img = acc / 5
+    x = ease((t - (PUSH1 - 0.16)) / 0.16)                              # last frames: dissolve into him (faces already aligned)
+    if x > 0:
+        img = img * (1 - x) + face_full(t).astype(np.float32) * x
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
 def rest(t):
     if 19.40 <= t < GYM0 - 0.01:                                       # kit split view / kit full view here: fx frames unused
         return np.zeros((H, W, 3), np.uint8)
@@ -822,7 +917,7 @@ def rest(t):
     if t < TEMP0: return side_shot(t)
     if t < FACE2: return broll("bald", t, TEMP0, FACE2 - TEMP0)
     if t < GYM0: return face_full(t)
-    if t < FACE3: return broll("gym", t, GYM0, FACE3 - GYM0)
+    if t < FACE3: return gym_shot(t)
     return face_full(t)
 
 
