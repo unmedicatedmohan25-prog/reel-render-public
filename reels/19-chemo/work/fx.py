@@ -812,22 +812,27 @@ def render_split():
     print("anim/split", n, "frames")
 
 
-# ---- exercise shot: real face swap. 478 MediaPipe face points on her and on him every frame (swap/lm.npz from swap/landmarks.py);
-# his face is cut into ~900 triangles and each one is warped onto the matching triangle of her face, so it takes her head angle,
-# jaw, nose and cheeks. In: his face stays, the room turns into her shot around it, the camera pulls back while his face settles
-# into her pose. Out: the same backwards, landing on him.
+# ---- exercise shot: his whole real head (hair, glasses, beard; never stretched) on her body.
+# In: his head stays exactly where it is, everything around it turns into her shot, then the camera pulls back. Out: the same backwards.
+# Points: swap/lm.npz (478 MediaPipe points on both faces, from swap/landmarks.py). As filmed he already faces her way, so no mirror.
 LM = np.load("swap/lm.npz") if os.path.exists("swap/lm.npz") else None
-MIRROR = True                                                   # mirrored sits better on her turned head (Mohan, 20 Dec)
-E0, E_OUT, E_PULL, E_K = 32.00, 0.35, (32.20, 0.80), (32.12, 0.65)       # in: wave from his face | pull back | face settles on hers
-X_PUSH, X_K, X_IN = (33.70, 0.55), (33.80, 0.50), (34.12, 0.30)          # out: push in | face back to his own | wave closes on him
-OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
-        172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
-LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 185, 40, 39, 37, 0, 267, 269, 270, 409, 78, 95, 88, 178, 87, 14, 317, 402,
-        318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415]
+LM = {k: LM[k] for k in LM.files} if LM is not None else None
+E0, E_OUT, E_PULL, E_K = 32.00, 0.35, (32.25, 0.80), (32.20, 0.60)       # in: wave from his head | pull back | her room's light on him
+X_PUSH, X_K, X_IN = (33.55, 0.65), (33.60, 0.55), (34.17, 0.28)          # out: push in | his own light back | wave closes on him
+HEAD_SCALE, HEAD_DX, HEAD_DY = 1.35, -0.34, -0.06                        # size against her face, shift in her face heights
+HERBOX = (1400, 100, 1000, 1150)                                         # x, y, w, h around her head and hands in the 4K clip
+_smooth = {}
+_hc = {}
 
 
 def _tf(M, p):
     M = np.float32(M); return p @ M[:, :2].T + M[:, 2]
+
+
+def _mul(A, B):
+    """2x3 affine: B first, then A."""
+    A3, B3 = np.vstack([A, [0, 0, 1]]), np.vstack([B, [0, 0, 1]])
+    return (A3 @ B3)[:2].astype(np.float32)
 
 
 def _sim(p, q):
@@ -838,106 +843,71 @@ def _sim(p, q):
     return np.c_[Rm, q[0] - Rm @ p[0]].astype(np.float32)
 
 
-def _anch(P):                                                   # eyes' midpoint, mouth centre
-    e = (P[33, :2] + P[133, :2] + P[362, :2] + P[263, :2]) / 4
-    return np.float32([e, (P[13, :2] + P[14, :2]) / 2])
-
-
-def _tri():
-    P = LM["his"][5][:468, :2]
-    sd = cv2.Subdiv2D((int(P[:, 0].min()) - 5, int(P[:, 1].min()) - 5, int(np.ptp(P[:, 0])) + 10, int(np.ptp(P[:, 1])) + 10))
-    for q in P: sd.insert((float(q[0]), float(q[1])))
-    idx = []
-    for t6 in sd.getTriangleList():
-        tri = t6.reshape(3, 2)
-        ids = [int(np.argmin(((P - v) ** 2).sum(1))) for v in tri]
-        if len(set(ids)) == 3: idx.append(ids)
-    return np.int32(idx)
-
-
-TRI = _tri() if LM is not None else None
-_lipmed = {}
-
-
 def _idx(t):
     ih = min(max(int(round(t * FPS)) - int(LM["his_f0"]), 0), len(LM["his"]) - 1)
     jh = min(max(int(round((BR["gym"][1] + t - GYM0) * FPS)) - int(LM["her_f0"]), 0), len(LM["her"]) - 1)
     return ih, jh
 
 
-def _his(t, mirror):
-    ih, _ = _idx(t)
-    P = LM["hism" if mirror else "his"][ih]
-    raw = FACE.get(t)
-    return (np.ascontiguousarray(raw[:, ::-1]) if mirror else raw), P
+def _track():
+    """Head centres smoothed over ~5 frames, one fixed size: talking must not make the head pump or jitter."""
+    if not _smooth:
+        g = np.exp(-0.5 * (np.arange(-6, 7) / 2.0) ** 2); g /= g.sum()
+        for k in ("his", "her"):
+            a = LM[k][:, [33, 133, 362, 263, 168, 6], :2].mean(1)
+            pad = np.pad(a, ((6, 6), (0, 0)), "edge")
+            _smooth[k] = np.stack([np.convolve(pad[:, c], g, "valid") for c in (0, 1)], 1).astype(np.float32)
+            _smooth[k + "h"] = float(np.median(np.ptp(LM[k][:, :468, 1], axis=1)))
+    return _smooth
 
 
-def _target(t, Ph, Pr, mirror, k):
-    """Where his points go on her frame: k = 0 his own face (similarity-placed), k = 1 her face shape with his mouth movement."""
-    S = _sim(_anch(Ph), _anch(Pr))
-    own = _tf(S, Ph[:, :2])
-    her = Pr[:, :2].copy()
-    key = "hism" if mirror else "his"                           # his mouth opening, relative to his average, on her lips
-    if key not in _lipmed:
-        A = LM[key]; _lipmed[key] = np.median(A[:, LIPS, 1] - A[:, 168:169, 1], 0)          # 168 = between the eyes
-    sy = np.hypot(*(_anch(Pr)[1] - _anch(Pr)[0])) / np.hypot(*(_anch(Ph)[1] - _anch(Ph)[0]))
-    her[LIPS, 1] += (Ph[LIPS, 1] - Ph[168, 1] - _lipmed[key]) * sy
-    return own * (1 - k) + her * k, S
+def head_M(t):
+    """His raw frame -> her 4K frame."""
+    T = _track(); ih, jh = _idx(t)
+    s_ = HEAD_SCALE * T["herh"] / T["hish"]
+    e = T["her"][jh] + np.float32([HEAD_DX, HEAD_DY]) * T["herh"]
+    return np.float32([[s_, 0, e[0] - s_ * T["his"][ih][0]], [0, s_, e[1] - s_ * T["his"][ih][1]]])
 
 
-def _swap(src, t, k, mirror):
-    raw, Ph = _his(t, mirror)
-    _, jh = _idx(t)
-    Pr = LM["her"][jh]
-    tgt, S = _target(t, Ph, Pr, mirror, k)
-    x0, y0 = np.floor(tgt.min(0) - 30).astype(int); x1, y1 = np.ceil(tgt.max(0) + 30).astype(int)
-    x0, y0 = max(0, x0), max(0, y0); x1, y1 = min(src.shape[1], x1), min(src.shape[0], y1)
-    rw, rh = x1 - x0, y1 - y0
-    out = np.zeros((rh, rw, 3), np.float32); cov = np.zeros((rh, rw), np.float32)
-    z = Pr[:, 2] * k + Ph[:, 2] * (1 - k)
-    order = np.argsort(-z[TRI].mean(1))                         # far triangles first (her turned head hides its far side)
-    for ti in order:
-        a, b = Ph[TRI[ti], :2].astype(np.float32), (tgt[TRI[ti]] - (x0, y0)).astype(np.float32)
-        bx, by, bw, bh = cv2.boundingRect(b)
-        if bw < 1 or bh < 1 or bx < 0 or by < 0 or bx + bw > rw or by + bh > rh: continue
-        ax, ay, aw, ah = cv2.boundingRect(a)
-        M = cv2.getAffineTransform((a - (ax, ay)).astype(np.float32), (b - (bx, by)).astype(np.float32))
-        patch = cv2.warpAffine(raw[ay:ay + ah, ax:ax + aw], M, (bw, bh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        m = np.zeros((bh, bw), np.float32); cv2.fillConvexPoly(m, np.int32(np.round(b - (bx, by))), 1.0, cv2.LINE_AA)
-        sl = (slice(by, by + bh), slice(bx, bx + bw))
-        out[sl] = out[sl] * (1 - m[..., None]) + patch * m[..., None]; cov[sl] = np.maximum(cov[sl], m)
-    base = src[y0:y1, x0:x1]
-    ov = tgt[OVAL] - (x0, y0); oc = tgt[[1, 168]].mean(0) - (x0, y0)            # face outline pulled in: his hair/jaw edge never shows
-    inner = np.zeros((rh, rw), np.float32)
-    cv2.fillPoly(inner, [np.int32(oc + (ov - oc) * np.float32([0.92, 0.88]))], 1.0, cv2.LINE_AA)
-    m = cv2.GaussianBlur(cv2.erode(cov, np.ones((5, 5), np.uint8)) * inner, (0, 0), 7.0)
-    if k > 0:                                                   # near cheek (towards her ear): his stretched temple/glasses arm fade
-        dx = np.sign(tgt[1, 0] - tgt[[33, 263], 0].mean())     # into her own skin from just past his outer eye corner
-        eo = tgt[[33, 263], 0][np.argmin(dx * tgt[[33, 263], 0])] - x0
-        d = (eo - np.arange(rw, dtype=np.float32)) * dx         # how far past the corner, away from the nose
-        m = m * (1 - k * (1 - np.clip(1 - (d - 6) / 34, 0, 1)))[None, :]
-    w = m > 0.7
-    if w.sum() > 200:                                           # her skin light and colour (LAB mean/std, 65 %), his features
-        la = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
-        lb = cv2.cvtColor(base, cv2.COLOR_BGR2LAB).astype(np.float32)
-        mu_a, mu_b = la[w].mean(0), lb[w].mean(0)
-        g = 0.65 * k + 0.25 * (1 - k)
-        la = la + g * (mu_b - mu_a)                             # shift his tone/light to hers, keep his contrast (beard, glasses)
-        out = cv2.cvtColor(np.clip(la, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
-    res = src.copy()
-    res[y0:y1, x0:x1] = np.clip(base * (1 - m[..., None]) + out * m[..., None], 0, 255).astype(np.uint8)
-    return res
+def _classes(img):
+    mp, seg = segmenter()
+    r = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img[..., ::-1])))
+    return [cv2.resize(np.squeeze(m.numpy_view()).astype(np.float32), (img.shape[1], img.shape[0])) for m in r.confidence_masks]
 
 
-def face_on_gym(src, t, k):
-    w = ease((k - 0.2) / 0.5) if MIRROR else 0.0               # starts as filmed (matches the real him), turns mirrored as it settles
-    if w <= 0: return _swap(src, t, k, False)
-    if w >= 1: return _swap(src, t, k, True)
-    return np.clip(_swap(src, t, k, False).astype(np.float32) * (1 - w) + _swap(src, t, k, True).astype(np.float32) * w, 0, 255).astype(np.uint8)
+def head_parts(t):
+    """(his frame, head alpha, her frame with her own face painted out, her hands + arms mask, her skin mask, LAB shift to her light)."""
+    ih, jh = _idx(t)
+    if _hc.get("k") == (ih, jh): return _hc["v"]
+    raw = FACE.get(t); P = LM["his"][ih][:, :2]
+    c = _classes(raw[:1300])
+    a = np.zeros((H, W), np.float32); a[:1300] = np.clip(c[1] + c[3] + c[5], 0, 1)      # hair + face + glasses
+    a[int(P[152, 1] + 25):] = 0
+    n, lab = cv2.connectedComponents((a > 0.5).astype(np.uint8))
+    a *= cv2.dilate((lab == lab[int(P[1, 1]), int(P[1, 0])]).astype(np.uint8), np.ones((9, 9), np.uint8))
+    a = np.clip((cv2.GaussianBlur(a, (0, 0), 1.5) - 0.45) / 0.45, 0, 1)                  # just inside the outline: no wall shows
+    src = BR["gym"][0].get(BR["gym"][1] + max(0.0, t - GYM0))
+    x, y, w, h = HERBOX
+    B = src[y:y + h, x:x + w]; m = _classes(B)
+    Q = LM["her"][jh][:, :2] - (x, y); fb = _track()["herh"]
+    hx = np.arange(w, dtype=np.float32)[None]
+    hands = np.clip((np.clip(m[2] * np.clip((hx - (Q[152, 0] + 0.06 * fb)) / 8, 0, 1), 0, 1) - 0.3) / 0.4, 0, 1)
+    skin = np.clip(m[2] + m[1], 0, 1)
+    hole = cv2.dilate(((m[3] > 0.4) & (hands < 0.3)).astype(np.uint8), np.ones((13, 13), np.uint8)) * (hands < 0.3).astype(np.uint8)
+    B2 = cv2.resize(cv2.inpaint(cv2.resize(B, (w // 2, h // 2), interpolation=cv2.INTER_AREA),
+                                cv2.resize(hole, (w // 2, h // 2), interpolation=cv2.INTER_NEAREST), 5, cv2.INPAINT_TELEA), (w, h))
+    hs = cv2.GaussianBlur(hole.astype(np.float32), (0, 0), 2)[..., None]                 # her ear / nose never peek out beside his
+    src = src.copy(); src[y:y + h, x:x + w] = np.clip(B * (1 - hs) + B2 * hs, 0, 255).astype(np.uint8)
+    fa = c[3] > 0.6; fh = m[3] > 0.6
+    la = cv2.cvtColor(raw[:1300], cv2.COLOR_BGR2LAB)[fa].astype(np.float32).mean(0)
+    lb = cv2.cvtColor(B, cv2.COLOR_BGR2LAB)[fh].astype(np.float32).mean(0) if fh.sum() > 200 else la
+    full = lambda q_: np.pad(q_, ((y, src.shape[0] - y - h), (x, src.shape[1] - x - w)))
+    _hc.update(k=(ih, jh), v=(raw, a, src, full(hands), full(skin), np.float32([0.5, 0.6, 0.6]) * (lb - la)))
+    return _hc["v"]
 
 
 def _gq(t):
-    """(camera q: 0 = locked on his face, 1 = normal exercise view), (k: 0 = his own face shape, 1 = her face shape)."""
+    """(camera q: 0 = his head where it is in his own shot, 1 = exercise view), (k: 0 = his own light, 1 = her room's light)."""
     qi = ease((t - E_PULL[0]) / E_PULL[1]); ki = ease((t - E_K[0]) / E_K[1])
     qo = 1 - ease((t - X_PUSH[0]) / X_PUSH[1]); ko = 1 - ease((t - X_K[0]) / X_K[1])
     return min(qi, qo), min(ki, ko)
@@ -954,43 +924,52 @@ def _view_M(img, cx, cy, zoom):
 ZM12 = np.float32([[1.2, 0, (1 - 1.2) * W / 2], [0, 1.2, (1 - 1.2) * H / 2]])
 
 
-def gym_M(t, src, q):
-    """Camera: q = 1 -> normal view of the exercise clip; q = 0 -> her (his) face exactly where his face is in face_full."""
-    _, ss, cx = BR["gym"][:3]
-    M0 = _view_M(src, cx, src.shape[0] / 2, 1.0 + 0.06 * ease((t - GYM0) / (FACE3 - GYM0)))
-    if q >= 1 or LM is None:
-        return M0
-    ih, jh = _idx(t)
-    her_a = _anch(LM["her"][jh])
-    A0 = _tf(M0, her_a); A1 = _tf(ZM12, _anch(LM["his"][ih]))
-    c = A0.mean(0) * q + A1.mean(0) * (1 - q)
-    v0, v1 = A0[1] - A0[0], A1[1] - A1[0]
-    L = np.exp(np.log(np.hypot(*v0)) * q + np.log(np.hypot(*v1)) * (1 - q))
-    an = np.arctan2(v0[1], v0[0]) * q + np.arctan2(v1[1], v1[0]) * (1 - q)
-    d = 0.5 * L * np.float32([np.cos(an), np.sin(an)])
-    return _sim(her_a, np.float32([c - d, c + d]))
+def gym_M(t, src, q, Mh):
+    """Her 4K frame -> screen. q = 0 puts his head exactly where it is in face_full."""
+    M0 = _view_M(src, 1715, src.shape[0] * 0.53, 1.16 + 0.05 * ease((t - GYM0) / (FACE3 - GYM0)))   # close enough to read his face
+    ih, _ = _idx(t); c = _track()["his"][ih]
+    p = np.float32([c - (0, 100), c + (0, 100)])
+    A0, A1 = _tf(_mul(M0, Mh), p), _tf(ZM12, p)
+    L = np.exp(np.log(np.hypot(*(A0[1] - A0[0]))) * q + np.log(np.hypot(*(A1[1] - A1[0]))) * (1 - q))
+    m = A0.mean(0) * q + A1.mean(0) * (1 - q); d = np.float32([0, 0.5 * L])
+    return _sim(_tf(Mh, p), np.float32([m - d, m + d]))
+
+
+def _pre(img, s_):
+    """Anti-alias before shrinking."""
+    return cv2.GaussianBlur(img, (0, 0), 0.42 / s_) if s_ < 0.8 else img
 
 
 def gym_shot(t):
-    rd, ss = BR["gym"][:2]
     q, k = _gq(t)
-    src = face_on_gym(rd.get(ss + max(0.0, t - GYM0)), t, k)
-    if 0.02 < q < 0.98:                                                          # light motion blur while the camera moves
-        acc = np.zeros((H, W, 3), np.float32)
-        for dt in (-1 / 120, 0.0, 1 / 120):
-            qq, _ = _gq(t + dt)
-            acc += cv2.warpAffine(src, gym_M(t, src, qq), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        img = acc / 3
-    else:
-        img = cv2.warpAffine(src, gym_M(t, src, q), (W, H), flags=cv2.INTER_AREA if q >= 0.98 else cv2.INTER_LINEAR,
-                             borderMode=cv2.BORDER_REFLECT).astype(np.float32)
+    raw, a, src, hands, skin, shift = head_parts(t)
+    Mh = head_M(t)
+    lab = cv2.cvtColor(raw, cv2.COLOR_BGR2LAB).astype(np.float32) + shift * k            # his head in her room's light
+    his = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    moving = 0.01 < q < 0.99
+    dts = (np.arange(9) - 4) / 9 * (0.4 / FPS) if moving else [0.0]                      # smooth blur (9 samples), no triple edges
+    G = gym_M(t, src, q, Mh); sg = float(np.hypot(G[0, 0], G[1, 0])); sh = float(np.hypot(*_mul(G, Mh)[:, 0]))
+    his, al, bg = _pre(his, sh), _pre(a, sh), _pre(src, sg)
+    acc = np.zeros((H, W, 3), np.float32)
+    for dt in dts:
+        qq = _gq(t + dt)[0] if moving else q
+        G = gym_M(t, src, qq, Mh); sg = float(G[0, 0]); GH = _mul(G, Mh)
+        wa = lambda im, M_: cv2.warpAffine(im, M_, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        b = cv2.warpAffine(bg, G, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT).astype(np.float32)
+        A = wa(al, GH)
+        px = 0.05 * _track()["herh"] * sg                                               # soft shadow of his jaw on her neck
+        low = cv2.warpAffine(A, np.float32([[0.25, 0, 0], [0, 0.25, 0.25 * 1.6 * px]]), (W // 4, H // 4))
+        shd = cv2.resize(cv2.GaussianBlur(low, (0, 0), max(0.6, px / 4)), (W, H)) * wa(skin, G) * 0.45
+        b *= 1 - shd[..., None]
+        A = (A * (1 - wa(hands, G)))[..., None]                                         # her hands stay in front of him
+        acc += b * (1 - A) + wa(his, GH).astype(np.float32) * A
+    img = acc / len(dts)
     r_in = lerp(150, 2400, ease((t - E0) / E_OUT)); r_out = lerp(2400, 150, ease((t - X_IN[0]) / X_IN[1]))
-    r = min(r_in, r_out)                                                         # radial wave from his face
+    r = min(r_in, r_out)                                                                # radial wave from his head
     if r < 2399:
-        ih, _ = _idx(t)
-        fc = _tf(ZM12, _anch(LM["his"][ih])).mean(0)
-        a = np.clip((r - np.sqrt((xx - fc[0]) ** 2 + ((yy - fc[1]) * 0.85) ** 2)) / 260, 0, 1)[..., None]
-        img = face_full(t).astype(np.float32) * (1 - a) + img * a
+        ih, _ = _idx(t); fc = _tf(ZM12, _track()["his"][ih][None])[0]
+        w = np.clip((r - np.sqrt((xx - fc[0]) ** 2 + ((yy - fc[1]) * 0.85) ** 2)) / 260, 0, 1)[..., None]
+        img = face_full(t).astype(np.float32) * (1 - w) + img * w
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
