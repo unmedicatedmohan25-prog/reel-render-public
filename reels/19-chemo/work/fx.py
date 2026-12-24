@@ -902,7 +902,7 @@ def head_parts(t):
     la = cv2.cvtColor(raw[:1300], cv2.COLOR_BGR2LAB)[fa].astype(np.float32).mean(0)
     lb = cv2.cvtColor(B, cv2.COLOR_BGR2LAB)[fh].astype(np.float32).mean(0) if fh.sum() > 200 else la
     full = lambda q_: np.pad(q_, ((y, src.shape[0] - y - h), (x, src.shape[1] - x - w)))
-    _hc.update(k=(ih, jh), v=(raw, a, src, full(hands), full(skin), np.float32([0.5, 0.6, 0.6]) * (lb - la)))
+    _hc.update(k=(ih, jh), v=(raw, a, src, full(hands), full(skin), np.float32([0.65, 0.65, 0.65]) * (lb - la)))
     return _hc["v"]
 
 
@@ -926,7 +926,7 @@ ZM12 = np.float32([[1.2, 0, (1 - 1.2) * W / 2], [0, 1.2, (1 - 1.2) * H / 2]])
 
 def gym_M(t, src, q, Mh):
     """Her 4K frame -> screen. q = 0 puts his head exactly where it is in face_full."""
-    M0 = _view_M(src, 1715, src.shape[0] * 0.53, 1.16 + 0.05 * ease((t - GYM0) / (FACE3 - GYM0)))   # close enough to read his face
+    M0 = _view_M(src, 1715, src.shape[0] * 0.49, 1.10 + 0.04 * ease((t - GYM0) / (FACE3 - GYM0)))   # close enough to read his face
     ih, _ = _idx(t); c = _track()["his"][ih]
     p = np.float32([c - (0, 100), c + (0, 100)])
     A0, A1 = _tf(_mul(M0, Mh), p), _tf(ZM12, p)
